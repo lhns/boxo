@@ -26,6 +26,7 @@ The following emojis are used to highlight certain changes:
 
 - `bitswap/client`: a want sent to a peer just after its block arrived is canceled again. Such wants stayed recorded as sent, so that peer was never asked for the same block again.
 - `bitswap/client`: canceling a request no longer cancels other requests of the same session for the same block. They hung, also when the block was requested again right after the cancel.
+- `bitswap/client`: a block that is requested again in the same session is asked for again if it was added locally before, or arrived while an earlier request was waiting to be processed.
 
 ### Security
 
