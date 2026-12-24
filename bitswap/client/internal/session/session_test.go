@@ -2,8 +2,10 @@ package session
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -141,16 +143,19 @@ type wantReq struct {
 
 type fakePeerManager struct {
 	wantReqs chan wantReq
+	cancels  chan []cid.Cid
 }
 
 func newFakePeerManager() *fakePeerManager {
 	return &fakePeerManager{
 		wantReqs: make(chan wantReq, 1),
+		cancels:  make(chan []cid.Cid, 10),
 	}
 }
 
-func (pm *fakePeerManager) RegisterSession(peer.ID, bspm.Session) {}
-func (pm *fakePeerManager) UnregisterSession(uint64)              {}
+func (pm *fakePeerManager) RegisterSession(peer.ID, bspm.Session) bool { return true }
+func (pm *fakePeerManager) UnregisterSession(uint64)                   {}
+func (pm *fakePeerManager) AllowResend(peer.ID)                        {}
 func (pm *fakePeerManager) SendWants(peer.ID, []cid.Cid, []cid.Cid) bool {
 	return true
 }
@@ -158,7 +163,9 @@ func (pm *fakePeerManager) SendWants(peer.ID, []cid.Cid, []cid.Cid) bool {
 func (pm *fakePeerManager) BroadcastWantHaves(cids []cid.Cid) {
 	pm.wantReqs <- wantReq{cids}
 }
-func (pm *fakePeerManager) SendCancels(cancels []cid.Cid) {}
+func (pm *fakePeerManager) SendCancels(cancels []cid.Cid) {
+	pm.cancels <- cancels
+}
 
 func TestSessionGetBlocks(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
@@ -564,4 +571,241 @@ func TestSessionReceiveMessageAfterClose(t *testing.T) {
 	time.Sleep(5 * time.Millisecond)
 
 	// If we don't get a panic then the test is considered passing
+}
+
+// A broadcast that was queued before a block arrived must not ask for it again.
+// The want would stay recorded as sent, and later requests for the same block
+// would be skipped as duplicates.
+func TestQueuedBroadcastSkipsReceivedBlocks(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	fpm := newFakePeerManager()
+	sim := bssim.New()
+	notif := notifications.New(false)
+	defer notif.Shutdown()
+	session := New(ctx, newMockSessionMgr(sim), testSeq.Next(), newFakeSessionPeerManager(), newFakeProviderFinder(),
+		sim, fpm, bsbpm.New(), notif, time.Minute, time.Minute, "", nil)
+	defer session.Close()
+	var cids []cid.Cid
+	for _, b := range random.BlocksOfSize(2, blockSize) {
+		cids = append(cids, b.Cid())
+	}
+	_, err := session.GetBlocks(ctx, cids)
+	require.NoError(t, err)
+	<-fpm.wantReqs // initial broadcast
+
+	session.ReceiveFrom("", cids[:1], nil, nil)
+	require.Eventually(t, func() bool {
+		return len(sim.InterestedSessions(cids[:1])) == 0
+	}, time.Second, time.Millisecond)
+
+	session.onPeersExhausted(cids)
+	require.Equal(t, cids[1:], (<-fpm.wantReqs).cids)
+}
+
+// A want that is sent just after its block arrived must be canceled again. It
+// would stay recorded as sent, and later requests for the same block would be
+// skipped as duplicates.
+func TestWantSentAfterBlockReceivedIsCanceled(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	fpm := newFakePeerManager()
+	sim := bssim.New()
+	notif := notifications.New(false)
+	defer notif.Shutdown()
+	session := New(ctx, newMockSessionMgr(sim), testSeq.Next(), newFakeSessionPeerManager(), newFakeProviderFinder(),
+		sim, fpm, bsbpm.New(), notif, time.Minute, time.Minute, "", nil)
+	defer session.Close()
+	var cids []cid.Cid
+	for _, b := range random.BlocksOfSize(2, blockSize) {
+		cids = append(cids, b.Cid())
+	}
+	_, err := session.GetBlocks(ctx, cids)
+	require.NoError(t, err)
+	<-fpm.wantReqs // initial broadcast
+
+	session.ReceiveFrom("", cids[:1], nil, nil)
+	require.Eventually(t, func() bool {
+		return len(sim.InterestedSessions(cids[:1])) == 0
+	}, time.Second, time.Millisecond)
+
+	session.onWantsSent("", cids, nil)
+	select {
+	case got := <-fpm.cancels:
+		require.Equal(t, cids[:1], got)
+	case <-ctx.Done():
+		t.Fatal("want was not canceled")
+	}
+}
+
+// If a block is requested twice and one request is canceled, the session must
+// still want it for the other one.
+func TestCancelOneOfTwoRequests(t *testing.T) {
+	for _, cancelFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("cancelFirst=%t", cancelFirst), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			fpm := newFakePeerManager()
+			fpm.wantReqs = make(chan wantReq, 10)
+			sim := bssim.New()
+			sm := newMockSessionMgr(sim)
+			notif := notifications.New(false)
+			defer notif.Shutdown()
+			session := New(ctx, sm, testSeq.Next(), newFakeSessionPeerManager(), newFakeProviderFinder(),
+				sim, fpm, bsbpm.New(), notif, time.Minute, time.Minute, "", nil)
+			defer session.Close()
+			cids := random.Cids(1)
+
+			// interested waits until the session wants the block or not
+			interested := func(want bool) {
+				t.Helper()
+				require.Eventually(t, func() bool {
+					return (len(sim.InterestedSessions(cids)) == 1) == want
+				}, time.Second, time.Millisecond)
+			}
+
+			ctx1, cancel1 := context.WithCancel(ctx)
+			_, err := session.GetBlocks(ctx1, cids)
+			require.NoError(t, err)
+			canceled := cids
+			if cancelFirst {
+				// The first request is canceled before the second one is made
+				interested(true)
+				cancel1()
+				interested(false)
+				canceled = append(canceled, cids...)
+			}
+			ctx2, cancel2 := context.WithCancel(ctx)
+			_, err = session.GetBlocks(ctx2, cids)
+			require.NoError(t, err)
+			interested(true)
+			cancel1()
+
+			time.Sleep(50 * time.Millisecond)
+			require.Len(t, sim.InterestedSessions(cids), 1, "canceled for both requests")
+
+			cancel2()
+			interested(false)
+			require.Equal(t, canceled, sm.cancelled())
+		})
+	}
+}
+
+// countingPeerManager counts the want-blocks sent for each CID.
+type countingPeerManager struct {
+	*fakePeerManager
+	lk   sync.Mutex
+	sent map[cid.Cid]int
+}
+
+func newCountingPeerManager() *countingPeerManager {
+	return &countingPeerManager{fakePeerManager: newFakePeerManager(), sent: make(map[cid.Cid]int)}
+}
+
+func (pm *countingPeerManager) BroadcastWantHaves([]cid.Cid) {}
+func (pm *countingPeerManager) SendWants(_ peer.ID, wantBlocks []cid.Cid, _ []cid.Cid) bool {
+	pm.lk.Lock()
+	defer pm.lk.Unlock()
+	for _, c := range wantBlocks {
+		pm.sent[c]++
+	}
+	return true
+}
+
+func (pm *countingPeerManager) count(c cid.Cid) int {
+	pm.lk.Lock()
+	defer pm.lk.Unlock()
+	return pm.sent[c]
+}
+
+// gatedSessionMgr holds up the session loop in CancelSessionWants while gate is set.
+type gatedSessionMgr struct {
+	*mockSessionMgr
+	gate    atomic.Pointer[chan struct{}]
+	entered chan struct{}
+}
+
+func (sm *gatedSessionMgr) CancelSessionWants(id uint64, wants []cid.Cid) {
+	if gate := sm.gate.Load(); gate != nil {
+		sm.entered <- struct{}{}
+		<-*gate
+	}
+	sm.mockSessionMgr.CancelSessionWants(id, wants)
+}
+
+// A block that was added locally, so without a sender, is requested again.
+func TestRequestAgainAfterLocalReceive(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	pm := newCountingPeerManager()
+	sim := bssim.New()
+	notif := notifications.New(false)
+	defer notif.Shutdown()
+	session := New(ctx, newMockSessionMgr(sim), testSeq.Next(), newFakeSessionPeerManager(), nil,
+		sim, pm, bsbpm.New(), notif, time.Minute, time.Minute, "", nil)
+	defer session.Close()
+	ks := random.Cids(1)
+	c := ks[0]
+	p := random.Peers(1)[0]
+
+	_, err := session.GetBlocks(ctx, ks)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return len(sim.InterestedSessions(ks)) == 1 }, time.Second, time.Millisecond)
+	session.ReceiveFrom(p, nil, ks, nil) // HAVE: p joins and gets the want-block
+	require.Eventually(t, func() bool { return pm.count(c) == 1 }, time.Second, time.Millisecond)
+
+	session.ReceiveFrom("", ks, nil, nil) // as from NotifyNewBlocks
+	require.Eventually(t, func() bool { return len(sim.InterestedSessions(ks)) == 0 }, time.Second, time.Millisecond)
+
+	_, err = session.GetBlocks(ctx, ks)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return pm.count(c) == 2 }, time.Second, time.Millisecond,
+		"the block that is requested again is not asked for")
+}
+
+// A second request for a block is queued in the session ahead of the block. A later
+// request for it must still be sent.
+func TestWantQueuedAheadOfReceive(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	pm := newCountingPeerManager()
+	sim := bssim.New()
+	sm := &gatedSessionMgr{mockSessionMgr: newMockSessionMgr(sim), entered: make(chan struct{}, 1)}
+	notif := notifications.New(false)
+	defer notif.Shutdown()
+	session := New(ctx, sm, testSeq.Next(), newFakeSessionPeerManager(), nil,
+		sim, pm, bsbpm.New(), notif, time.Minute, time.Minute, "", nil)
+	defer session.Close()
+	ks := random.Cids(2)
+	c, d := ks[0], ks[1]
+	p := random.Peers(1)[0]
+
+	_, err := session.GetBlocks(ctx, ks)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return len(sim.InterestedSessions(ks[:1])) == 1 }, time.Second, time.Millisecond)
+	session.ReceiveFrom(p, nil, ks, nil)
+	require.Eventually(t, func() bool { return pm.count(c) == 1 && pm.count(d) == 1 }, time.Second, time.Millisecond)
+
+	// Block the session loop while it handles the receipt of d
+	gate := make(chan struct{})
+	sm.gate.Store(&gate)
+	session.ReceiveFrom(p, []cid.Cid{d}, nil, nil)
+	<-sm.entered
+	sm.gate.Store(nil)
+
+	// Second request for c, then c arrives. The loop sees them in this order.
+	_, err = session.GetBlocks(ctx, []cid.Cid{c})
+	require.NoError(t, err)
+	session.ReceiveFrom(p, []cid.Cid{c}, nil, nil)
+	time.Sleep(20 * time.Millisecond)
+	close(gate)
+	require.Eventually(t, func() bool { return len(sim.InterestedSessions(ks[:1])) == 0 }, time.Second, time.Millisecond)
+	time.Sleep(50 * time.Millisecond)
+	before := pm.count(c)
+
+	// Third request
+	_, err = session.GetBlocks(ctx, []cid.Cid{c})
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return pm.count(c) > before }, time.Second, time.Millisecond,
+		"the block that is requested again is not asked for")
 }

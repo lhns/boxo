@@ -1,14 +1,16 @@
 package session
 
 import (
+	"context"
+	"fmt"
 	"maps"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	bsbpm "github.com/ipfs/boxo/bitswap/client/internal/blockpresencemanager"
 	bspm "github.com/ipfs/boxo/bitswap/client/internal/peermanager"
-	bssim "github.com/ipfs/boxo/bitswap/client/internal/sessioninterestmanager"
 	bsspm "github.com/ipfs/boxo/bitswap/client/internal/sessionpeermanager"
 	cid "github.com/ipfs/go-cid"
 	"github.com/ipfs/go-test/random"
@@ -53,20 +55,23 @@ type mockPeerManager struct {
 	lk           sync.Mutex
 	peerSessions map[peer.ID]bspm.Session
 	peerSends    map[peer.ID]*sentWants
+	disconnected map[peer.ID]bool
 }
 
 func newMockPeerManager() *mockPeerManager {
 	return &mockPeerManager{
 		peerSessions: make(map[peer.ID]bspm.Session),
 		peerSends:    make(map[peer.ID]*sentWants),
+		disconnected: make(map[peer.ID]bool),
 	}
 }
 
-func (pm *mockPeerManager) RegisterSession(p peer.ID, sess bspm.Session) {
+func (pm *mockPeerManager) RegisterSession(p peer.ID, sess bspm.Session) bool {
 	pm.lk.Lock()
 	defer pm.lk.Unlock()
 
 	pm.peerSessions[p] = sess
+	return !pm.disconnected[p]
 }
 
 func (pm *mockPeerManager) has(p peer.ID, sid uint64) bool {
@@ -82,10 +87,15 @@ func (pm *mockPeerManager) has(p peer.ID, sid uint64) bool {
 func (*mockPeerManager) UnregisterSession(uint64)     {}
 func (*mockPeerManager) BroadcastWantHaves([]cid.Cid) {}
 func (*mockPeerManager) SendCancels([]cid.Cid)        {}
+func (*mockPeerManager) AllowResend(peer.ID)          {}
 
 func (pm *mockPeerManager) SendWants(p peer.ID, wantBlocks []cid.Cid, wantHaves []cid.Cid) bool {
 	pm.lk.Lock()
 	defer pm.lk.Unlock()
+
+	if pm.disconnected[p] {
+		return false
+	}
 
 	sw, ok := pm.peerSends[p]
 	if !ok {
@@ -147,12 +157,10 @@ func TestSendWants(t *testing.T) {
 	const sid = uint64(1)
 	pm := newMockPeerManager()
 	fpm := newFakeSessionPeerManager()
-	sim := bssim.New()
-	swc := newMockSessionMgr(sim)
 	bpm := bsbpm.New()
 	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
 	onPeersExhausted := func([]cid.Cid) {}
-	spm := newSessionWantSender(sid, pm, fpm, swc, bpm, onSend, onPeersExhausted, nil)
+	spm := newSessionWantSender(sid, pm, fpm, bpm, onSend, onPeersExhausted, nil)
 	defer spm.Shutdown()
 
 	go spm.Run()
@@ -183,12 +191,10 @@ func TestSendsWantBlockToOnePeerOnly(t *testing.T) {
 	const sid = uint64(1)
 	pm := newMockPeerManager()
 	fpm := newFakeSessionPeerManager()
-	sim := bssim.New()
-	swc := newMockSessionMgr(sim)
 	bpm := bsbpm.New()
 	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
 	onPeersExhausted := func([]cid.Cid) {}
-	spm := newSessionWantSender(sid, pm, fpm, swc, bpm, onSend, onPeersExhausted, nil)
+	spm := newSessionWantSender(sid, pm, fpm, bpm, onSend, onPeersExhausted, nil)
 	defer spm.Shutdown()
 
 	go spm.Run()
@@ -235,12 +241,10 @@ func TestReceiveBlock(t *testing.T) {
 	const sid = uint64(1)
 	pm := newMockPeerManager()
 	fpm := newFakeSessionPeerManager()
-	sim := bssim.New()
-	swc := newMockSessionMgr(sim)
 	bpm := bsbpm.New()
 	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
 	onPeersExhausted := func([]cid.Cid) {}
-	spm := newSessionWantSender(sid, pm, fpm, swc, bpm, onSend, onPeersExhausted, nil)
+	spm := newSessionWantSender(sid, pm, fpm, bpm, onSend, onPeersExhausted, nil)
 	defer spm.Shutdown()
 
 	go spm.Run()
@@ -289,12 +293,10 @@ func TestCancelWants(t *testing.T) {
 	const sid = uint64(1)
 	pm := newMockPeerManager()
 	fpm := newFakeSessionPeerManager()
-	sim := bssim.New()
-	swc := newMockSessionMgr(sim)
 	bpm := bsbpm.New()
 	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
 	onPeersExhausted := func([]cid.Cid) {}
-	spm := newSessionWantSender(sid, pm, fpm, swc, bpm, onSend, onPeersExhausted, nil)
+	spm := newSessionWantSender(sid, pm, fpm, bpm, onSend, onPeersExhausted, nil)
 	defer spm.Shutdown()
 
 	go spm.Run()
@@ -312,9 +314,12 @@ func TestCancelWants(t *testing.T) {
 	// Wait for processing to complete
 	time.Sleep(5 * time.Millisecond)
 
-	// Should have sent cancels for cid0, cid2
-	sent := swc.cancelled()
-	require.ElementsMatch(t, sent, cancelCids, "Wrong keys")
+	// Only cid1 should still be wanted
+	peerA := random.Peers(1)[0]
+	spm.SignalAvailability(peerA, true)
+	sw, ok := pm.waitNextWants()[peerA]
+	require.True(t, ok, "Nothing sent to peer")
+	require.Equal(t, cids[1:2], sw.wantBlocksKeys(), "Wrong keys")
 }
 
 func TestRegisterSessionWithPeerManager(t *testing.T) {
@@ -326,12 +331,10 @@ func TestRegisterSessionWithPeerManager(t *testing.T) {
 	const sid = uint64(1)
 	pm := newMockPeerManager()
 	fpm := newFakeSessionPeerManager()
-	sim := bssim.New()
-	swc := newMockSessionMgr(sim)
 	bpm := bsbpm.New()
 	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
 	onPeersExhausted := func([]cid.Cid) {}
-	spm := newSessionWantSender(sid, pm, fpm, swc, bpm, onSend, onPeersExhausted, nil)
+	spm := newSessionWantSender(sid, pm, fpm, bpm, onSend, onPeersExhausted, nil)
 	defer spm.Shutdown()
 
 	go spm.Run()
@@ -366,12 +369,10 @@ func TestProtectConnFirstPeerToSendWantedBlock(t *testing.T) {
 	pm := newMockPeerManager()
 	fpt := newFakePeerTagger()
 	fpm := bsspm.New(1, fpt)
-	sim := bssim.New()
-	swc := newMockSessionMgr(sim)
 	bpm := bsbpm.New()
 	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
 	onPeersExhausted := func([]cid.Cid) {}
-	spm := newSessionWantSender(sid, pm, fpm, swc, bpm, onSend, onPeersExhausted, nil)
+	spm := newSessionWantSender(sid, pm, fpm, bpm, onSend, onPeersExhausted, nil)
 	defer spm.Shutdown()
 
 	go spm.Run()
@@ -422,12 +423,10 @@ func TestPeerUnavailable(t *testing.T) {
 	const sid = uint64(1)
 	pm := newMockPeerManager()
 	fpm := newFakeSessionPeerManager()
-	sim := bssim.New()
-	swc := newMockSessionMgr(sim)
 	bpm := bsbpm.New()
 	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
 	onPeersExhausted := func([]cid.Cid) {}
-	spm := newSessionWantSender(sid, pm, fpm, swc, bpm, onSend, onPeersExhausted, nil)
+	spm := newSessionWantSender(sid, pm, fpm, bpm, onSend, onPeersExhausted, nil)
 	defer spm.Shutdown()
 
 	go spm.Run()
@@ -483,13 +482,11 @@ func TestPeersExhausted(t *testing.T) {
 	const sid = uint64(1)
 	pm := newMockPeerManager()
 	fpm := newFakeSessionPeerManager()
-	sim := bssim.New()
-	swc := newMockSessionMgr(sim)
 	bpm := bsbpm.New()
 	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
 
 	ep := exhaustedPeers{}
-	spm := newSessionWantSender(sid, pm, fpm, swc, bpm, onSend, ep.onPeersExhausted, nil)
+	spm := newSessionWantSender(sid, pm, fpm, bpm, onSend, ep.onPeersExhausted, nil)
 
 	go spm.Run()
 
@@ -558,13 +555,11 @@ func TestPeersExhaustedLastWaitingPeerUnavailable(t *testing.T) {
 	const sid = uint64(1)
 	pm := newMockPeerManager()
 	fpm := newFakeSessionPeerManager()
-	sim := bssim.New()
-	swc := newMockSessionMgr(sim)
 	bpm := bsbpm.New()
 	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
 
 	ep := exhaustedPeers{}
-	spm := newSessionWantSender(sid, pm, fpm, swc, bpm, onSend, ep.onPeersExhausted, nil)
+	spm := newSessionWantSender(sid, pm, fpm, bpm, onSend, ep.onPeersExhausted, nil)
 
 	go spm.Run()
 
@@ -607,13 +602,11 @@ func TestPeersExhaustedAllPeersUnavailable(t *testing.T) {
 	const sid = uint64(1)
 	pm := newMockPeerManager()
 	fpm := newFakeSessionPeerManager()
-	sim := bssim.New()
-	swc := newMockSessionMgr(sim)
 	bpm := bsbpm.New()
 	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
 
 	ep := exhaustedPeers{}
-	spm := newSessionWantSender(sid, pm, fpm, swc, bpm, onSend, ep.onPeersExhausted, nil)
+	spm := newSessionWantSender(sid, pm, fpm, bpm, onSend, ep.onPeersExhausted, nil)
 
 	go spm.Run()
 
@@ -647,12 +640,10 @@ func TestConsecutiveDontHaveLimit(t *testing.T) {
 	const sid = uint64(1)
 	pm := newMockPeerManager()
 	fpm := newFakeSessionPeerManager()
-	sim := bssim.New()
-	swc := newMockSessionMgr(sim)
 	bpm := bsbpm.New()
 	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
 	onPeersExhausted := func([]cid.Cid) {}
-	spm := newSessionWantSender(sid, pm, fpm, swc, bpm, onSend, onPeersExhausted, nil)
+	spm := newSessionWantSender(sid, pm, fpm, bpm, onSend, onPeersExhausted, nil)
 	defer spm.Shutdown()
 
 	go spm.Run()
@@ -701,12 +692,10 @@ func TestConsecutiveDontHaveLimitInterrupted(t *testing.T) {
 	const sid = uint64(1)
 	pm := newMockPeerManager()
 	fpm := newFakeSessionPeerManager()
-	sim := bssim.New()
-	swc := newMockSessionMgr(sim)
 	bpm := bsbpm.New()
 	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
 	onPeersExhausted := func([]cid.Cid) {}
-	spm := newSessionWantSender(sid, pm, fpm, swc, bpm, onSend, onPeersExhausted, nil)
+	spm := newSessionWantSender(sid, pm, fpm, bpm, onSend, onPeersExhausted, nil)
 	defer spm.Shutdown()
 
 	go spm.Run()
@@ -756,12 +745,10 @@ func TestConsecutiveDontHaveReinstateAfterRemoval(t *testing.T) {
 	const sid = uint64(1)
 	pm := newMockPeerManager()
 	fpm := newFakeSessionPeerManager()
-	sim := bssim.New()
-	swc := newMockSessionMgr(sim)
 	bpm := bsbpm.New()
 	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
 	onPeersExhausted := func([]cid.Cid) {}
-	spm := newSessionWantSender(sid, pm, fpm, swc, bpm, onSend, onPeersExhausted, nil)
+	spm := newSessionWantSender(sid, pm, fpm, bpm, onSend, onPeersExhausted, nil)
 	defer spm.Shutdown()
 
 	go spm.Run()
@@ -834,12 +821,10 @@ func TestConsecutiveDontHaveDontRemoveIfHasWantedBlock(t *testing.T) {
 	const sid = uint64(1)
 	pm := newMockPeerManager()
 	fpm := newFakeSessionPeerManager()
-	sim := bssim.New()
-	swc := newMockSessionMgr(sim)
 	bpm := bsbpm.New()
 	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
 	onPeersExhausted := func([]cid.Cid) {}
-	spm := newSessionWantSender(sid, pm, fpm, swc, bpm, onSend, onPeersExhausted, nil)
+	spm := newSessionWantSender(sid, pm, fpm, bpm, onSend, onPeersExhausted, nil)
 	defer spm.Shutdown()
 
 	go spm.Run()
@@ -869,4 +854,207 @@ func TestConsecutiveDontHaveDontRemoveIfHasWantedBlock(t *testing.T) {
 	// Peer should still be available because it has a block that we want.
 	// (We received a HAVE for cid 0 but didn't yet receive the block)
 	require.True(t, fpm.HasPeer(p), "Expected peer to be available")
+}
+
+// A message from a peer can be processed after the peer disconnected. The peer
+// must not count as available again, or the wants it had wait for it forever.
+func TestLateMessageAfterDisconnect(t *testing.T) {
+	for _, together := range []bool{false, true} {
+		for _, block := range []bool{false, true} {
+			t.Run(fmt.Sprintf("together=%t,block=%t", together, block), func(t *testing.T) {
+				testLateMessage(t, together, block)
+			})
+		}
+	}
+}
+
+func testLateMessage(t *testing.T, together, block bool) {
+	rnd := random.New()
+	cids := rnd.Cids(3)
+	peers := rnd.Peers(2)
+	peerA, peerB := peers[0], peers[1]
+	pm := newMockPeerManager()
+	fpm := newFakeSessionPeerManager()
+	bpm := bsbpm.New()
+	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
+	onPeersExhausted := func([]cid.Cid) {}
+	sws := newSessionWantSender(1, pm, fpm, bpm, onSend, onPeersExhausted, nil)
+	defer sws.Shutdown()
+	go sws.Run()
+
+	// wantsSentTo returns whether all of ks were sent to p as want-blocks
+	wantsSentTo := func(p peer.ID, ks []cid.Cid) func() bool {
+		return func() bool {
+			pm.lk.Lock()
+			defer pm.lk.Unlock()
+			sent, ok := pm.peerSends[p]
+			return ok && cidsContain(sent.wantBlocksKeys(), ks)
+		}
+	}
+
+	sws.Add(cids)
+	bpm.ReceiveFrom(peerA, cids, nil)
+	sws.Update(peerA, nil, cids, nil)
+	require.Eventually(t, wantsSentTo(peerA, cids), time.Second, time.Millisecond)
+
+	// peerA disconnects, and a message from it is processed afterwards
+	lateMessage := func() {
+		if block {
+			sws.Update(peerA, cids[:1], nil, nil)
+		} else {
+			sws.Update(peerA, nil, cids, nil)
+		}
+	}
+	pm.lk.Lock()
+	pm.disconnected[peerA] = true
+	if together {
+		// Sending needs the lock. While it is held, changes pile up and are
+		// then processed in one go.
+		sws.Add(rnd.Cids(1))
+		time.Sleep(10 * time.Millisecond)
+		sws.SignalAvailability(peerA, false)
+		lateMessage()
+		pm.lk.Unlock()
+	} else {
+		pm.lk.Unlock()
+		sws.SignalAvailability(peerA, false)
+		require.Eventually(t, func() bool { return !fpm.HasPeer(peerA) }, time.Second, time.Millisecond)
+		lateMessage()
+	}
+
+	// The other wants go to peerB, which may have them
+	sws.SignalAvailability(peerB, true)
+	require.Eventually(t, wantsSentTo(peerB, cids[1:]), time.Second, time.Millisecond)
+}
+
+func cidsContain(all, ks []cid.Cid) bool {
+	for _, c := range ks {
+		if !slices.Contains(all, c) {
+			return false
+		}
+	}
+	return true
+}
+
+// A peer that was removed for too many DONT_HAVEs and comes back must get its
+// wants again, because its earlier answers are forgotten.
+func TestResendAfterRemoval(t *testing.T) {
+	rnd := random.New()
+	cids := rnd.Cids(peerDontHaveLimit + 2)
+	p := rnd.Peers(1)[0]
+	queue := &recordingQueue{}
+	pm := bspm.New(t.Context(), func(context.Context, peer.ID) bspm.PeerQueue { return queue }, bspm.BroadcastControl{})
+	pm.Connected(p)
+	fpm := newFakeSessionPeerManager()
+	bpm := bsbpm.New()
+	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
+	onPeersExhausted := func([]cid.Cid) {}
+	sws := newSessionWantSender(1, pm, fpm, bpm, onSend, onPeersExhausted, nil)
+	defer sws.Shutdown()
+	go sws.Run()
+
+	sws.Add(cids)
+	sws.SignalAvailability(p, true)
+	require.Eventually(t, func() bool { return queue.count() == len(cids) }, time.Second, time.Millisecond)
+
+	// The last DONT_HAVE is processed after the peer was removed
+	last := len(cids) - 1
+	bpm.ReceiveFrom(p, nil, cids)
+	sws.Update(p, nil, nil, cids[:last])
+	require.Eventually(t, func() bool { return !fpm.HasPeer(p) }, time.Second, time.Millisecond)
+	sws.Update(p, nil, nil, cids[last:])
+
+	sws.SignalAvailability(p, true)
+	require.Eventually(t, func() bool { return queue.count() == 2*len(cids) }, time.Second, time.Millisecond)
+}
+
+// recordingQueue records the want-blocks sent.
+type recordingQueue struct {
+	lk   sync.Mutex
+	sent []cid.Cid
+}
+
+func (q *recordingQueue) AddBroadcastWantHaves([]cid.Cid) {}
+func (q *recordingQueue) AddCancels([]cid.Cid)            {}
+func (q *recordingQueue) ResponseReceived([]cid.Cid)      {}
+func (q *recordingQueue) HasMessage() bool                { return false }
+func (q *recordingQueue) Startup()                        {}
+func (q *recordingQueue) Shutdown()                       {}
+func (q *recordingQueue) AddWants(wantBlocks []cid.Cid, _ []cid.Cid) {
+	q.lk.Lock()
+	defer q.lk.Unlock()
+	q.sent = append(q.sent, wantBlocks...)
+}
+
+func (q *recordingQueue) count() int {
+	q.lk.Lock()
+	defer q.lk.Unlock()
+	return len(q.sent)
+}
+
+// A block can be received and requested again before the receipt is processed.
+// The new want must not be lost.
+func TestRequestAgainAfterReceive(t *testing.T) {
+	rnd := random.New()
+	cids := rnd.Cids(1)
+	p := rnd.Peers(1)[0]
+	pm := newMockPeerManager()
+	bpm := bsbpm.New()
+	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
+	onPeersExhausted := func([]cid.Cid) {}
+	sws := newSessionWantSender(1, pm, newFakeSessionPeerManager(), bpm, onSend, onPeersExhausted, nil)
+
+	// Queued before Run, so that they are processed in one go
+	sws.Add(cids)
+	sws.Update(p, cids, nil, nil)
+	sws.Add(cids)
+	go sws.Run()
+	defer sws.Shutdown()
+
+	sent, ok := pm.waitNextWants()[p]
+	require.True(t, ok, "Nothing sent")
+	require.Equal(t, cids, sent.wantBlocksKeys())
+}
+
+// A DONT_HAVE from a peer that said HAVE before is processed after that peer disconnected,
+// e.g. the simulated DONT_HAVE of a timeout. The want must go to another peer.
+func TestLateDontHaveAfterDisconnect(t *testing.T) {
+	rnd := random.New()
+	cids := rnd.Cids(1)
+	peers := rnd.Peers(2)
+	peerA, peerB := peers[0], peers[1]
+	pm := newMockPeerManager()
+	fpm := newFakeSessionPeerManager()
+	bpm := bsbpm.New()
+	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
+	onPeersExhausted := func([]cid.Cid) {}
+	sws := newSessionWantSender(1, pm, fpm, bpm, onSend, onPeersExhausted, nil)
+	defer sws.Shutdown()
+	go sws.Run()
+
+	wantSentTo := func(p peer.ID) func() bool {
+		return func() bool {
+			pm.lk.Lock()
+			defer pm.lk.Unlock()
+			sent, ok := pm.peerSends[p]
+			return ok && slices.Contains(sent.wantBlocksKeys(), cids[0])
+		}
+	}
+
+	sws.Add(cids)
+	bpm.ReceiveFrom(peerA, cids, nil)
+	sws.Update(peerA, nil, cids, nil)
+	require.Eventually(t, wantSentTo(peerA), time.Second, time.Millisecond)
+
+	pm.lk.Lock()
+	pm.disconnected[peerA] = true
+	pm.lk.Unlock()
+	sws.SignalAvailability(peerA, false)
+	require.Eventually(t, func() bool { return !fpm.HasPeer(peerA) }, time.Second, time.Millisecond)
+
+	bpm.ReceiveFrom(peerA, nil, cids)
+	sws.Update(peerA, nil, nil, cids)
+
+	sws.SignalAvailability(peerB, true)
+	require.Eventually(t, wantSentTo(peerB), time.Second, time.Millisecond)
 }

@@ -60,14 +60,16 @@ func (*fakeSesPeerManager) AddPeer(peer.ID) bool      { return false }
 func (*fakeSesPeerManager) RemovePeer(peer.ID) bool   { return false }
 func (*fakeSesPeerManager) HasPeers() bool            { return false }
 func (*fakeSesPeerManager) ProtectConnection(peer.ID) {}
+func (*fakeSesPeerManager) HasPeer(peer.ID) bool      { return false }
 
 type fakePeerManager struct {
 	lk      sync.Mutex
 	cancels []cid.Cid
 }
 
-func (*fakePeerManager) RegisterSession(peer.ID, bspm.Session)        {}
+func (*fakePeerManager) RegisterSession(peer.ID, bspm.Session) bool   { return true }
 func (*fakePeerManager) UnregisterSession(uint64)                     {}
+func (*fakePeerManager) AllowResend(peer.ID)                          {}
 func (*fakePeerManager) SendWants(peer.ID, []cid.Cid, []cid.Cid) bool { return true }
 func (*fakePeerManager) BroadcastWantHaves([]cid.Cid)                 {}
 func (fpm *fakePeerManager) SendCancels(cancels []cid.Cid) {

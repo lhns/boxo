@@ -32,12 +32,6 @@ const (
 	BPHave
 )
 
-// SessionWantsCanceller provides a method to cancel wants
-type SessionWantsCanceller interface {
-	// Cancel wants for this session
-	CancelSessionWants(sid uint64, wants []cid.Cid)
-}
-
 // update encapsulates a message received by the session
 type update struct {
 	// Which peer sent the update
@@ -102,8 +96,6 @@ type sessionWantSender struct {
 	pm PeerManager
 	// Keeps track of peers in the session
 	spm SessionPeerManager
-	// Cancels wants
-	canceller SessionWantsCanceller
 	// Keeps track of which peer has / doesn't have a block
 	bpm *bsbpm.BlockPresenceManager
 	// Called when wants are sent
@@ -114,7 +106,7 @@ type sessionWantSender struct {
 	havesReceivedGauge bspm.Gauge
 }
 
-func newSessionWantSender(sid uint64, pm PeerManager, spm SessionPeerManager, canceller SessionWantsCanceller,
+func newSessionWantSender(sid uint64, pm PeerManager, spm SessionPeerManager,
 	bpm *bsbpm.BlockPresenceManager, onSend onSendFn, onPeersExhausted onPeersExhaustedFn, havesReceivedGauge bspm.Gauge,
 ) sessionWantSender {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -130,7 +122,6 @@ func newSessionWantSender(sid uint64, pm PeerManager, spm SessionPeerManager, ca
 
 		pm:               pm,
 		spm:              spm,
-		canceller:        canceller,
 		bpm:              bpm,
 		onSend:           onSend,
 		onPeersExhausted: onPeersExhausted,
@@ -240,9 +231,27 @@ func (sws *sessionWantSender) onChange(changes []change) {
 	// so pop all outstanding changes from the channel
 	changes = sws.collectChanges(changes)
 
+	// If a block was received and then requested again, process the receipt
+	// first. Otherwise it would remove the new want.
+	received := cid.NewSet()
+	start := 0
+	for i, chng := range changes {
+		if slices.ContainsFunc(chng.add, received.Has) {
+			sws.applyChanges(changes[start:i])
+			start = i
+			received = cid.NewSet()
+		}
+		for _, c := range chng.update.ks {
+			received.Add(c)
+		}
+	}
+	sws.applyChanges(changes[start:])
+}
+
+// applyChanges processes changes in one go
+func (sws *sessionWantSender) applyChanges(changes []change) {
 	// Apply each change
 	availability := make(map[peer.ID]bool, len(changes))
-	cancels := make([]cid.Cid, 0)
 	var updates []update
 	for _, chng := range changes {
 		// Initialize info for new wants
@@ -253,7 +262,6 @@ func (sws *sessionWantSender) onChange(changes []change) {
 		// Remove canceled wants
 		for _, c := range chng.cancel {
 			sws.untrackWant(c)
-			cancels = append(cancels, c)
 		}
 
 		// Consolidate updates and changes to availability
@@ -263,10 +271,11 @@ func (sws *sessionWantSender) onChange(changes []change) {
 			if len(chng.update.ks) > 0 || len(chng.update.haves) > 0 {
 				p := chng.update.from
 				log.Debugf("change: availability (update includes blocks/haves): %s -> true", p)
-				availability[p] = true
 
-				// Register with the PeerManager
-				sws.pm.RegisterSession(p, sws)
+				// Register with the PeerManager. A message can be processed
+				// after its sender disconnected. Then the peer isn't available,
+				// and no further disconnect would be signaled.
+				availability[p] = sws.pm.RegisterSession(p, sws)
 			}
 
 			updates = append(updates, chng.update)
@@ -286,11 +295,6 @@ func (sws *sessionWantSender) onChange(changes []change) {
 	// Check if there are any wants for which all peers have indicated they
 	// don't have the want
 	sws.checkForExhaustedWants(dontHaves, newlyUnavailable)
-
-	// If there are any cancels, send them
-	if len(cancels) > 0 {
-		sws.canceller.CancelSessionWants(sws.sessionID, cancels)
-	}
 
 	// If there are some connected peers, send any pending wants
 	if sws.spm.HasPeers() {
@@ -404,7 +408,7 @@ func (sws *sessionWantSender) processUpdates(updates []update) []cid.Cid {
 			dontHaves.Add(c)
 
 			// Update the block presence for the peer
-			sws.updateWantBlockPresence(c, upd.from)
+			sws.updatePeerBlockPresence(c, upd.from)
 
 			// If we were waiting for a response from this peer, clear
 			// sentTo so that we can send the want to another peer
@@ -420,7 +424,7 @@ func (sws *sessionWantSender) processUpdates(updates []update) []cid.Cid {
 			// If we haven't already received a block for the want
 			if !blkCids.Has(c) {
 				// Update the block presence for the peer
-				sws.updateWantBlockPresence(c, upd.from)
+				sws.updatePeerBlockPresence(c, upd.from)
 			}
 
 			// Clear the consecutive DONT_HAVE count for the peer
@@ -440,6 +444,11 @@ func (sws *sessionWantSender) processUpdates(updates []update) []cid.Cid {
 				break
 			}
 		}
+	}
+	// Removing a peer forgets its DONT_HAVEs. If it is added again later, it is
+	// asked again. That must send a new request, or the want waits forever.
+	for p := range prunePeers {
+		sws.pm.AllowResend(p)
 	}
 	if len(prunePeers) > 0 {
 		go func() {
@@ -622,6 +631,16 @@ func (sws *sessionWantSender) updateWantsPeerAvailability(p peer.ID, isNowAvaila
 		} else {
 			wi.removePeer(p)
 		}
+	}
+}
+
+// updatePeerBlockPresence is called when a HAVE / DONT_HAVE is received. It
+// ignores peers that aren't in the session, e.g. a late message of a peer that
+// disconnected. Such a peer could be chosen for the want, and nothing would
+// remove it again.
+func (sws *sessionWantSender) updatePeerBlockPresence(c cid.Cid, p peer.ID) {
+	if sws.spm.HasPeer(p) {
+		sws.updateWantBlockPresence(c, p)
 	}
 }
 
