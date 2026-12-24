@@ -141,11 +141,13 @@ type wantReq struct {
 
 type fakePeerManager struct {
 	wantReqs chan wantReq
+	cancels  chan []cid.Cid
 }
 
 func newFakePeerManager() *fakePeerManager {
 	return &fakePeerManager{
 		wantReqs: make(chan wantReq, 1),
+		cancels:  make(chan []cid.Cid, 10),
 	}
 }
 
@@ -158,7 +160,9 @@ func (pm *fakePeerManager) SendWants(peer.ID, []cid.Cid, []cid.Cid) bool {
 func (pm *fakePeerManager) BroadcastWantHaves(cids []cid.Cid) {
 	pm.wantReqs <- wantReq{cids}
 }
-func (pm *fakePeerManager) SendCancels(cancels []cid.Cid) {}
+func (pm *fakePeerManager) SendCancels(cancels []cid.Cid) {
+	pm.cancels <- cancels
+}
 
 func TestSessionGetBlocks(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
@@ -594,4 +598,39 @@ func TestQueuedBroadcastSkipsReceivedBlocks(t *testing.T) {
 
 	session.onPeersExhausted(cids)
 	require.Equal(t, cids[1:], (<-fpm.wantReqs).cids)
+}
+
+// A want that is sent just after its block arrived must be canceled again. It
+// would stay recorded as sent, and later requests for the same block would be
+// skipped as duplicates.
+func TestWantSentAfterBlockReceivedIsCanceled(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	fpm := newFakePeerManager()
+	sim := bssim.New()
+	notif := notifications.New(false)
+	defer notif.Shutdown()
+	session := New(ctx, newMockSessionMgr(sim), testSeq.Next(), newFakeSessionPeerManager(), newFakeProviderFinder(),
+		sim, fpm, bsbpm.New(), notif, time.Minute, time.Minute, "", nil)
+	defer session.Close()
+	var cids []cid.Cid
+	for _, b := range random.BlocksOfSize(2, blockSize) {
+		cids = append(cids, b.Cid())
+	}
+	_, err := session.GetBlocks(ctx, cids)
+	require.NoError(t, err)
+	<-fpm.wantReqs // initial broadcast
+
+	session.ReceiveFrom("", cids[:1], nil, nil)
+	require.Eventually(t, func() bool {
+		return len(sim.InterestedSessions(cids[:1])) == 0
+	}, time.Second, time.Millisecond)
+
+	session.onWantsSent("", cids, nil)
+	select {
+	case got := <-fpm.cancels:
+		require.Equal(t, cids[:1], got)
+	case <-ctx.Done():
+		t.Fatal("want was not canceled")
+	}
 }

@@ -283,6 +283,14 @@ func (s *Session) SetBaseTickDelay(baseTickDelay time.Duration) {
 func (s *Session) onWantsSent(p peer.ID, wantBlocks []cid.Cid, wantHaves []cid.Cid) {
 	allBlks := append(wantBlocks[:len(wantBlocks):len(wantBlocks)], wantHaves...)
 	s.nonBlockingEnqueue(op{op: opWantsSent, keys: allBlks})
+
+	// This runs on the want sender's goroutine, while the session loop cancels
+	// wants when their blocks arrive. A want sent just after its cancel would
+	// stay recorded as sent, and later requests for the same block would be
+	// skipped as duplicates. Cancel such wants again.
+	if stale := s.sim.Unwanted(allBlks); len(stale) > 0 {
+		s.pm.SendCancels(stale)
+	}
 }
 
 // onPeersExhausted is called when all available peers have sent DONT_HAVE for
