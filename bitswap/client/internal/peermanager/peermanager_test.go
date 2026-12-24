@@ -387,3 +387,21 @@ func BenchmarkPeerManager(b *testing.B) {
 		}
 	}
 }
+
+func TestRegisterSessionReportsConnection(t *testing.T) {
+	peerManager := New(context.Background(), makePeerQueueFactory(make(chan msg, 16)), BroadcastControl{})
+	p := random.Peers(1)[0]
+	s := newSess(1)
+
+	if peerManager.RegisterSession(p, s) {
+		t.Fatal("Expected peer not to be connected yet")
+	}
+	peerManager.Connected(p)
+	if !peerManager.RegisterSession(p, s) {
+		t.Fatal("Expected peer to be connected")
+	}
+	peerManager.Disconnected(p)
+	if peerManager.RegisterSession(p, s) {
+		t.Fatal("Expected peer to be disconnected")
+	}
+}

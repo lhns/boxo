@@ -212,8 +212,19 @@ func (pm *PeerManager) getOrCreate(p peer.ID) PeerQueue {
 }
 
 // RegisterSession tells the PeerManager that the given session is interested
-// in events about the given peer.
-func (pm *PeerManager) RegisterSession(p peer.ID, s Session) {
+// in events about the given peer. It returns whether the peer is connected.
+// The session will be told when that changes.
+func (pm *PeerManager) RegisterSession(p peer.ID, s Session) bool {
+	pm.registerSession(p, s)
+
+	// Check after registering, so that a disconnect in between is signaled
+	pm.pqLk.RLock()
+	defer pm.pqLk.RUnlock()
+	_, ok := pm.peerQueues[p]
+	return ok
+}
+
+func (pm *PeerManager) registerSession(p peer.ID, s Session) {
 	pm.psLk.Lock()
 	defer pm.psLk.Unlock()
 

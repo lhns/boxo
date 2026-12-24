@@ -263,10 +263,11 @@ func (sws *sessionWantSender) onChange(changes []change) {
 			if len(chng.update.ks) > 0 || len(chng.update.haves) > 0 {
 				p := chng.update.from
 				log.Debugf("change: availability (update includes blocks/haves): %s -> true", p)
-				availability[p] = true
 
-				// Register with the PeerManager
-				sws.pm.RegisterSession(p, sws)
+				// Register with the PeerManager. A message can be processed
+				// after its sender disconnected. Then the peer isn't available,
+				// and no further disconnect would be signaled.
+				availability[p] = sws.pm.RegisterSession(p, sws)
 			}
 
 			updates = append(updates, chng.update)
@@ -274,6 +275,14 @@ func (sws *sessionWantSender) onChange(changes []change) {
 		if t := chng.availability.target; t != "" {
 			log.Debugf("change: availability: %s -> %t", t, chng.availability.available)
 			availability[t] = chng.availability.available
+		}
+	}
+
+	// Ignore HAVEs from peers that aren't available. They would be chosen for the
+	// want, and nothing would remove them again.
+	for i := range updates {
+		if !availability[updates[i].from] {
+			updates[i].haves = nil
 		}
 	}
 

@@ -29,8 +29,8 @@ const (
 // takes care of sending wants for the sessions.
 type PeerManager interface {
 	// RegisterSession tells the PeerManager that the session is interested in
-	// a peer's connection state.
-	RegisterSession(peer.ID, bspm.Session)
+	// a peer's connection state. It returns whether the peer is connected.
+	RegisterSession(peer.ID, bspm.Session) bool
 	// UnregisterSession tells the PeerManager that the session is no longer
 	// interested in a peer's connection state.
 	UnregisterSession(uint64)
