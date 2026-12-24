@@ -84,10 +84,10 @@ func (pm *mockPeerManager) has(p peer.ID, sid uint64) bool {
 	return false
 }
 
-func (*mockPeerManager) UnregisterSession(uint64)     {}
-func (*mockPeerManager) BroadcastWantHaves([]cid.Cid) {}
-func (*mockPeerManager) SendCancels([]cid.Cid)        {}
-func (*mockPeerManager) AllowResend(peer.ID)          {}
+func (*mockPeerManager) UnregisterSession(uint64)       {}
+func (*mockPeerManager) BroadcastWantHaves([]cid.Cid)   {}
+func (*mockPeerManager) SendCancels([]cid.Cid)          {}
+func (*mockPeerManager) AllowResend(peer.ID, []cid.Cid) {}
 
 func (pm *mockPeerManager) SendWants(p peer.ID, wantBlocks []cid.Cid, wantHaves []cid.Cid) bool {
 	pm.lk.Lock()
@@ -966,6 +966,46 @@ func TestResendAfterRemoval(t *testing.T) {
 
 	sws.SignalAvailability(p, true)
 	require.Eventually(t, func() bool { return queue.count() == 2*len(cids) }, time.Second, time.Millisecond)
+}
+
+// A peer that said HAVE but doesn't deliver must not be waited for again.
+func TestHaveWithoutBlock(t *testing.T) {
+	rnd := random.New()
+	cids := rnd.Cids(1)
+	peers := rnd.Peers(2)
+	queues := map[peer.ID]*recordingQueue{peers[0]: {}, peers[1]: {}}
+	pm := bspm.New(t.Context(), func(_ context.Context, p peer.ID) bspm.PeerQueue { return queues[p] }, bspm.BroadcastControl{})
+	bpm := bsbpm.New()
+	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
+	onPeersExhausted := func([]cid.Cid) {}
+	sws := newSessionWantSender(1, pm, newFakeSessionPeerManager(), bpm, onSend, onPeersExhausted, nil)
+	defer sws.Shutdown()
+	go sws.Run()
+
+	sent := func(i, n int) {
+		t.Helper()
+		require.Eventually(t, func() bool { return queues[peers[i]].count() == n }, time.Second, time.Millisecond)
+	}
+	say := func(i int, haves, dontHaves []cid.Cid) {
+		bpm.ReceiveFrom(peers[i], haves, dontHaves)
+		sws.Update(peers[i], nil, haves, dontHaves)
+	}
+	sws.Add(cids)
+	for i, p := range peers {
+		pm.Connected(p)
+		if i == 0 {
+			say(i, cids, nil)
+			sent(0, 1)
+		}
+	}
+	say(1, cids, nil)
+	say(0, nil, cids) // as after a timeout
+	sent(1, 1)
+
+	// Once it says HAVE again, it is asked again
+	say(1, nil, cids)
+	say(0, cids, nil)
+	sent(0, 2)
 }
 
 // recordingQueue records the want-blocks sent.

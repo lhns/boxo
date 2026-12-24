@@ -39,7 +39,7 @@ type PeerManager interface {
 	SendWants(peerId peer.ID, wantBlocks []cid.Cid, wantHaves []cid.Cid) bool
 	// AllowResend lets SendWants send want-blocks to the peer again that were
 	// already sent.
-	AllowResend(peer.ID)
+	AllowResend(peer.ID, []cid.Cid)
 	// BroadcastWantHaves sends want-haves to all connected peers (used for
 	// session discovery).
 	BroadcastWantHaves([]cid.Cid)
