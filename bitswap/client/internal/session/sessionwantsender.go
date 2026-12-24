@@ -450,6 +450,11 @@ func (sws *sessionWantSender) processUpdates(updates []update) []cid.Cid {
 			}
 		}
 	}
+	// Removing a peer forgets its DONT_HAVEs. If it is added again later, it is
+	// asked again. That must send a new request, or the want waits forever.
+	for p := range prunePeers {
+		sws.pm.AllowResend(p)
+	}
 	if len(prunePeers) > 0 {
 		go func() {
 			for p := range prunePeers {

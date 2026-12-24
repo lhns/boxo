@@ -222,6 +222,36 @@ func TestPWMSendWants(t *testing.T) {
 	require.ElementsMatch(t, pq1.whs, cids2, "Expected 2 want-haves")
 }
 
+func TestPWMAllowResend(t *testing.T) {
+	blockGauge := &gauge{}
+	pwm := newPeerWantManager(&gauge{}, blockGauge, bcastAlways)
+
+	rnd := random.New()
+	peers := rnd.Peers(2)
+	cids := rnd.Cids(2)
+	pqs := []*mockPQ{{}, {}}
+	for i, p := range peers {
+		pwm.addPeer(pqs[i], p)
+	}
+	pwm.sendWants(peers[0], cids, nil)
+	pwm.sendWants(peers[1], cids[:1], nil)
+
+	// Want-blocks can be sent again, but only to that peer
+	pwm.allowResend(peers[0])
+	require.Equal(t, 1, blockGauge.count)
+	for i, p := range peers {
+		pqs[i].clear()
+		pwm.sendWants(p, cids[:1], nil)
+	}
+	require.Equal(t, cids[:1], pqs[0].wbs)
+	require.Empty(t, pqs[1].wbs)
+
+	// They are still canceled if they aren't sent again
+	pwm.sendCancels(cids)
+	require.ElementsMatch(t, cids, pqs[0].cancels)
+	require.Equal(t, 0, blockGauge.count)
+}
+
 func TestPWMSendCancels(t *testing.T) {
 	pwm := newPeerWantManager(&gauge{}, &gauge{}, bcastAlways)
 
