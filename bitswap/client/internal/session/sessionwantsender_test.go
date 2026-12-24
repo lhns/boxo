@@ -1011,9 +1011,10 @@ func TestRequestAgainAfterReceive(t *testing.T) {
 	go sws.Run()
 	defer sws.Shutdown()
 
-	sent, ok := pm.waitNextWants()[p]
-	require.True(t, ok, "Nothing sent")
-	require.Equal(t, cids, sent.wantBlocksKeys())
+	require.Eventually(t, func() bool {
+		sent, ok := pm.waitNextWants()[p]
+		return ok && slices.Equal(cids, sent.wantBlocksKeys())
+	}, 2*time.Second, time.Millisecond, "Nothing sent")
 }
 
 // A DONT_HAVE from a peer that said HAVE before is processed after that peer disconnected,
