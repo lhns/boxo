@@ -24,6 +24,8 @@ The following emojis are used to highlight certain changes:
 
 ### Fixed
 
+- `bitswap/client`: a request made while a copy of the same block is being processed no longer hangs. The session stopped asking for the block, but never got it.
+
 ### Security
 
 ## [v0.43.0]
