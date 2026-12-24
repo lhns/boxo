@@ -517,6 +517,9 @@ func (s *Session) handleReceive(ks []cid.Cid) {
 	for _, c := range wanted {
 		delete(s.waiting, c)
 	}
+	// The want sender drops a want when it processes the block's message. It
+	// keeps wants that were added after that, and blocks without a sender.
+	s.sws.Cancel(wanted)
 
 	// Record latency
 	s.latencyTrkr.receiveUpdate(len(wanted), totalLatency)
