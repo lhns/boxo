@@ -26,7 +26,7 @@ The following emojis are used to highlight certain changes:
 
 - `bitswap/client`: a queued broadcast no longer asks for blocks that arrived in the meantime. Such wants stayed recorded as sent, so later broadcasts for the same block were skipped.
 - `bitswap/client`: a want sent to a peer just after its block arrived is canceled again. Such wants stayed recorded as sent, so that peer was never asked for the same block again.
-- `bitswap/client`: a message processed after its sender disconnected no longer makes the session treat that peer as connected. Blocks requested from it were waited for forever.
+- `bitswap/client`: a message processed after its sender disconnected no longer makes the session treat that peer as connected, or choose it for a want. Blocks requested from it were waited for forever.
 - `bitswap/client`: a peer that returns to a session after it was removed for too many DONT_HAVEs is really asked again. The session waited forever for answers to requests that were never sent.
 - `bitswap/client`: a request made while a copy of the same block is being processed no longer hangs. The session stopped asking for the block, but never got it.
 - `bitswap/client`: a block that is requested again right after it was received is no longer forgotten by the session.

@@ -286,14 +286,6 @@ func (sws *sessionWantSender) applyChanges(changes []change) {
 		}
 	}
 
-	// Ignore HAVEs from peers that aren't available. They would be chosen for the
-	// want, and nothing would remove them again.
-	for i := range updates {
-		if !availability[updates[i].from] {
-			updates[i].haves = nil
-		}
-	}
-
 	// Update peer availability
 	newlyAvailable, newlyUnavailable := sws.processAvailability(availability)
 
@@ -416,7 +408,7 @@ func (sws *sessionWantSender) processUpdates(updates []update) []cid.Cid {
 			dontHaves.Add(c)
 
 			// Update the block presence for the peer
-			sws.updateWantBlockPresence(c, upd.from)
+			sws.updatePeerBlockPresence(c, upd.from)
 
 			// If we were waiting for a response from this peer, clear
 			// sentTo so that we can send the want to another peer
@@ -432,7 +424,7 @@ func (sws *sessionWantSender) processUpdates(updates []update) []cid.Cid {
 			// If we haven't already received a block for the want
 			if !blkCids.Has(c) {
 				// Update the block presence for the peer
-				sws.updateWantBlockPresence(c, upd.from)
+				sws.updatePeerBlockPresence(c, upd.from)
 			}
 
 			// Clear the consecutive DONT_HAVE count for the peer
@@ -639,6 +631,16 @@ func (sws *sessionWantSender) updateWantsPeerAvailability(p peer.ID, isNowAvaila
 		} else {
 			wi.removePeer(p)
 		}
+	}
+}
+
+// updatePeerBlockPresence is called when a HAVE / DONT_HAVE is received. It
+// ignores peers that aren't in the session, e.g. a late message of a peer that
+// disconnected. Such a peer could be chosen for the want, and nothing would
+// remove it again.
+func (sws *sessionWantSender) updatePeerBlockPresence(c cid.Cid, p peer.ID) {
+	if sws.spm.HasPeer(p) {
+		sws.updateWantBlockPresence(c, p)
 	}
 }
 
