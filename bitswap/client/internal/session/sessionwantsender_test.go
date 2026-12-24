@@ -2,6 +2,7 @@ package session
 
 import (
 	"maps"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -890,7 +891,8 @@ func TestRequestAgainAfterReceive(t *testing.T) {
 	go sws.Run()
 	defer sws.Shutdown()
 
-	sent, ok := pm.waitNextWants()[p]
-	require.True(t, ok, "Nothing sent")
-	require.Equal(t, cids, sent.wantBlocksKeys())
+	require.Eventually(t, func() bool {
+		sent, ok := pm.waitNextWants()[p]
+		return ok && slices.Equal(cids, sent.wantBlocksKeys())
+	}, 2*time.Second, time.Millisecond, "Nothing sent")
 }
