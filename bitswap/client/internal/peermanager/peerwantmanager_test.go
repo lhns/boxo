@@ -237,14 +237,14 @@ func TestPWMAllowResend(t *testing.T) {
 	pwm.sendWants(peers[1], cids[:1], nil)
 
 	// Want-blocks can be sent again, but only to that peer
-	pwm.allowResend(peers[0])
-	require.Equal(t, 1, blockGauge.count)
+	pwm.allowResend(peers[0], cids[:1])
+	require.Equal(t, 2, blockGauge.count)
 	for i, p := range peers {
 		pqs[i].clear()
-		pwm.sendWants(p, cids[:1], nil)
+		pwm.sendWants(p, cids, nil)
 	}
 	require.Equal(t, cids[:1], pqs[0].wbs)
-	require.Empty(t, pqs[1].wbs)
+	require.Equal(t, cids[1:], pqs[1].wbs)
 
 	// They are still canceled if they aren't sent again
 	pwm.sendCancels(cids)

@@ -391,6 +391,11 @@ func (sws *sessionWantSender) processUpdates(updates []update) []cid.Cid {
 	dontHaves := cid.NewSet()
 	prunePeers := make(map[peer.ID]struct{})
 	for _, upd := range updates {
+		if len(upd.dontHaves) > 0 {
+			// The request is answered or timed out. If the peer is chosen again,
+			// that must send a new one, or the want waits forever.
+			sws.pm.AllowResend(upd.from, upd.dontHaves)
+		}
 		for _, c := range upd.dontHaves {
 			// Track the number of consecutive DONT_HAVEs each peer receives
 			if sws.peerConsecutiveDontHaves[upd.from] == peerDontHaveLimit {
@@ -444,11 +449,6 @@ func (sws *sessionWantSender) processUpdates(updates []update) []cid.Cid {
 				break
 			}
 		}
-	}
-	// Removing a peer forgets its DONT_HAVEs. If it is added again later, it is
-	// asked again. That must send a new request, or the want waits forever.
-	for p := range prunePeers {
-		sws.pm.AllowResend(p)
 	}
 	if len(prunePeers) > 0 {
 		go func() {
