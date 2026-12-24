@@ -655,23 +655,37 @@ func TestCancelOneOfTwoRequests(t *testing.T) {
 			defer session.Close()
 			cids := random.Cids(1)
 
+			// interested waits until the session wants the block or not
+			interested := func(want bool) {
+				t.Helper()
+				require.Eventually(t, func() bool {
+					return (len(sim.InterestedSessions(cids)) == 1) == want
+				}, time.Second, time.Millisecond)
+			}
+
 			ctx1, cancel1 := context.WithCancel(ctx)
 			_, err := session.GetBlocks(ctx1, cids)
 			require.NoError(t, err)
+			canceled := cids
 			if cancelFirst {
+				// The first request is canceled before the second one is made
+				interested(true)
 				cancel1()
+				interested(false)
+				canceled = append(canceled, cids...)
 			}
 			ctx2, cancel2 := context.WithCancel(ctx)
 			_, err = session.GetBlocks(ctx2, cids)
 			require.NoError(t, err)
+			interested(true)
 			cancel1()
 
 			time.Sleep(50 * time.Millisecond)
 			require.Len(t, sim.InterestedSessions(cids), 1, "canceled for both requests")
 
 			cancel2()
-			require.Eventually(t, func() bool { return len(sim.InterestedSessions(cids)) == 0 }, time.Second, time.Millisecond)
-			require.Equal(t, cids, sm.cancelled())
+			interested(false)
+			require.Equal(t, canceled, sm.cancelled())
 		})
 	}
 }
