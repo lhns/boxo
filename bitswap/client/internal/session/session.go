@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/ipfs/boxo/bitswap/client/internal"
@@ -337,9 +338,17 @@ func (s *Session) run(ctx context.Context) {
 				sessionSpan.AddEvent("Session.WantsSentOp")
 				s.sw.WantsSent(oper.keys)
 			case opBroadcast:
-				// Broadcast want-haves to all peers
+				// Broadcast want-haves to all peers, except for blocks that
+				// arrived while this op was queued. Their wants are already
+				// canceled and would stay recorded as sent.
+				wanted := slices.DeleteFunc(slices.Clone(oper.keys), func(c cid.Cid) bool {
+					return !s.sw.isWanted(c)
+				})
+				if len(wanted) == 0 {
+					continue // nothing left to broadcast
+				}
 				opCtx, span := internal.StartSpan(ctx, "Session.BroadcastOp")
-				s.broadcast(opCtx, oper.keys)
+				s.broadcast(opCtx, wanted)
 				span.End()
 			default:
 				panic("unhandled operation")

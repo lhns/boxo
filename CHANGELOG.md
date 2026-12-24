@@ -24,6 +24,8 @@ The following emojis are used to highlight certain changes:
 
 ### Fixed
 
+- `bitswap/client`: a queued broadcast no longer asks for blocks that arrived in the meantime. Such wants stayed recorded as sent, so later broadcasts for the same block were skipped.
+
 ### Security
 
 ## [v0.43.0]
