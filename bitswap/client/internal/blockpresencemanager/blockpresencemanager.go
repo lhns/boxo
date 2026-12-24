@@ -26,11 +26,13 @@ func (bpm *BlockPresenceManager) ReceiveFrom(p peer.ID, haves []cid.Cid, dontHav
 	bpm.Lock()
 	defer bpm.Unlock()
 
-	for _, c := range haves {
-		bpm.updateBlockPresence(p, c, true)
-	}
+	// The latest answer counts. A peer that said HAVE but never delivers must not
+	// stay the best choice. Within one message HAVE wins.
 	for _, c := range dontHaves {
 		bpm.updateBlockPresence(p, c, false)
+	}
+	for _, c := range haves {
+		bpm.updateBlockPresence(p, c, true)
 	}
 }
 
@@ -38,12 +40,6 @@ func (bpm *BlockPresenceManager) updateBlockPresence(p peer.ID, c cid.Cid, prese
 	_, ok := bpm.presence[c]
 	if !ok {
 		bpm.presence[c] = map[peer.ID]bool{p: present}
-		return
-	}
-
-	// Make sure not to change HAVE to DONT_HAVE
-	has, pok := bpm.presence[c][p]
-	if pok && has {
 		return
 	}
 	bpm.presence[c][p] = present

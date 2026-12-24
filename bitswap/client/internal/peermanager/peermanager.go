@@ -162,11 +162,11 @@ func (pm *PeerManager) SendWants(p peer.ID, wantBlocks []cid.Cid, wantHaves []ci
 
 // AllowResend lets SendWants send want-blocks to the peer again that were
 // already sent.
-func (pm *PeerManager) AllowResend(p peer.ID) {
+func (pm *PeerManager) AllowResend(p peer.ID, cs []cid.Cid) {
 	pm.pqLk.Lock()
 	defer pm.pqLk.Unlock()
 
-	pm.pwm.allowResend(p)
+	pm.pwm.allowResend(p, cs)
 }
 
 // SendCancels sends cancels for the given keys to all peers who had previously

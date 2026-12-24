@@ -405,14 +405,17 @@ func (pwm *peerWantManager) sendWants(p peer.ID, wantBlocks []cid.Cid, wantHaves
 	pws.peerQueue.AddWants(fltWantBlks, fltWantHvs)
 }
 
-// allowResend turns the want-blocks sent to a peer into want-haves. They can be
+// allowResend turns want-blocks sent to a peer into want-haves. They can be
 // sent as want-blocks again, and are still canceled, as the peer has them.
-func (pwm *peerWantManager) allowResend(p peer.ID) {
+func (pwm *peerWantManager) allowResend(p peer.ID, cs []cid.Cid) {
 	pws, ok := pwm.peerWants[p]
 	if !ok {
 		return
 	}
-	for _, c := range pws.wantBlocks.Keys() {
+	for _, c := range cs {
+		if !pws.wantBlocks.Has(c) {
+			continue
+		}
 		pws.wantBlocks.Remove(c)
 		pws.wantHaves.Add(c)
 		if pwm.wantPeerCounts(c).wantBlock == 0 {

@@ -44,9 +44,9 @@ func TestBlockPresenceManager(t *testing.T) {
 	// HAVE cid1 / DONT_HAVE cid0
 	bpm.ReceiveFrom(p, []cid.Cid{c1}, []cid.Cid{c0})
 
-	// DONT_HAVE cid0 should NOT over-write earlier HAVE cid0
-	require.False(t, bpm.PeerDoesNotHaveBlock(p, c0), expDoesNotHaveFalseMsg)
-	require.True(t, bpm.PeerHasBlock(p, c0), expHasTrueMsg)
+	// DONT_HAVE cid0 should over-write earlier HAVE cid0
+	require.True(t, bpm.PeerDoesNotHaveBlock(p, c0), expDoesNotHaveTrueMsg)
+	require.False(t, bpm.PeerHasBlock(p, c0), expHasFalseMsg)
 
 	// HAVE cid1 should over-write earlier DONT_HAVE cid1
 	require.True(t, bpm.PeerHasBlock(p, c1), expHasTrueMsg)
