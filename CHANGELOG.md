@@ -24,6 +24,8 @@ The following emojis are used to highlight certain changes:
 
 ### Fixed
 
+- `bitswap/client`: a block that is requested again right after it was received is no longer forgotten by the session.
+
 ### Security
 
 ## [v0.43.0]

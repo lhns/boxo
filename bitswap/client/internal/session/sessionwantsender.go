@@ -240,6 +240,25 @@ func (sws *sessionWantSender) onChange(changes []change) {
 	// so pop all outstanding changes from the channel
 	changes = sws.collectChanges(changes)
 
+	// If a block was received and then requested again, process the receipt
+	// first. Otherwise it would remove the new want.
+	received := cid.NewSet()
+	start := 0
+	for i, chng := range changes {
+		if slices.ContainsFunc(chng.add, received.Has) {
+			sws.applyChanges(changes[start:i])
+			start = i
+			received = cid.NewSet()
+		}
+		for _, c := range chng.update.ks {
+			received.Add(c)
+		}
+	}
+	sws.applyChanges(changes[start:])
+}
+
+// applyChanges processes changes in one go
+func (sws *sessionWantSender) applyChanges(changes []change) {
 	// Apply each change
 	availability := make(map[peer.ID]bool, len(changes))
 	cancels := make([]cid.Cid, 0)
