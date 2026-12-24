@@ -68,6 +68,7 @@ type fakePeerManager struct {
 
 func (*fakePeerManager) RegisterSession(peer.ID, bspm.Session)        {}
 func (*fakePeerManager) UnregisterSession(uint64)                     {}
+func (*fakePeerManager) AllowResend(peer.ID)                          {}
 func (*fakePeerManager) SendWants(peer.ID, []cid.Cid, []cid.Cid) bool { return true }
 func (*fakePeerManager) BroadcastWantHaves([]cid.Cid)                 {}
 func (fpm *fakePeerManager) SendCancels(cancels []cid.Cid) {

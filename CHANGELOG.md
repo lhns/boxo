@@ -24,6 +24,8 @@ The following emojis are used to highlight certain changes:
 
 ### Fixed
 
+- `bitswap/client`: a peer that returns to a session after it was removed for too many DONT_HAVEs is really asked again. The session waited forever for answers to requests that were never sent.
+
 ### Security
 
 ## [v0.43.0]

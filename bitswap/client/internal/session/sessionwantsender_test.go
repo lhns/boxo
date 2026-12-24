@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"maps"
 	"sync"
 	"testing"
@@ -82,6 +83,7 @@ func (pm *mockPeerManager) has(p peer.ID, sid uint64) bool {
 func (*mockPeerManager) UnregisterSession(uint64)     {}
 func (*mockPeerManager) BroadcastWantHaves([]cid.Cid) {}
 func (*mockPeerManager) SendCancels([]cid.Cid)        {}
+func (*mockPeerManager) AllowResend(peer.ID)          {}
 
 func (pm *mockPeerManager) SendWants(p peer.ID, wantBlocks []cid.Cid, wantHaves []cid.Cid) bool {
 	pm.lk.Lock()
@@ -869,4 +871,60 @@ func TestConsecutiveDontHaveDontRemoveIfHasWantedBlock(t *testing.T) {
 	// Peer should still be available because it has a block that we want.
 	// (We received a HAVE for cid 0 but didn't yet receive the block)
 	require.True(t, fpm.HasPeer(p), "Expected peer to be available")
+}
+
+// A peer that was removed for too many DONT_HAVEs and comes back must get its
+// wants again, because its earlier answers are forgotten.
+func TestResendAfterRemoval(t *testing.T) {
+	rnd := random.New()
+	cids := rnd.Cids(peerDontHaveLimit + 2)
+	p := rnd.Peers(1)[0]
+	queue := &recordingQueue{}
+	pm := bspm.New(t.Context(), func(context.Context, peer.ID) bspm.PeerQueue { return queue }, bspm.BroadcastControl{})
+	pm.Connected(p)
+	fpm := newFakeSessionPeerManager()
+	bpm := bsbpm.New()
+	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
+	onPeersExhausted := func([]cid.Cid) {}
+	sws := newSessionWantSender(1, pm, fpm, newMockSessionMgr(bssim.New()), bpm, onSend, onPeersExhausted, nil)
+	defer sws.Shutdown()
+	go sws.Run()
+
+	sws.Add(cids)
+	sws.SignalAvailability(p, true)
+	require.Eventually(t, func() bool { return queue.count() == len(cids) }, time.Second, time.Millisecond)
+
+	// The last DONT_HAVE is processed after the peer was removed
+	last := len(cids) - 1
+	bpm.ReceiveFrom(p, nil, cids)
+	sws.Update(p, nil, nil, cids[:last])
+	require.Eventually(t, func() bool { return !fpm.HasPeer(p) }, time.Second, time.Millisecond)
+	sws.Update(p, nil, nil, cids[last:])
+
+	sws.SignalAvailability(p, true)
+	require.Eventually(t, func() bool { return queue.count() == 2*len(cids) }, time.Second, time.Millisecond)
+}
+
+// recordingQueue records the want-blocks sent.
+type recordingQueue struct {
+	lk   sync.Mutex
+	sent []cid.Cid
+}
+
+func (q *recordingQueue) AddBroadcastWantHaves([]cid.Cid) {}
+func (q *recordingQueue) AddCancels([]cid.Cid)            {}
+func (q *recordingQueue) ResponseReceived([]cid.Cid)      {}
+func (q *recordingQueue) HasMessage() bool                { return false }
+func (q *recordingQueue) Startup()                        {}
+func (q *recordingQueue) Shutdown()                       {}
+func (q *recordingQueue) AddWants(wantBlocks []cid.Cid, _ []cid.Cid) {
+	q.lk.Lock()
+	defer q.lk.Unlock()
+	q.sent = append(q.sent, wantBlocks...)
+}
+
+func (q *recordingQueue) count() int {
+	q.lk.Lock()
+	defer q.lk.Unlock()
+	return len(q.sent)
 }
