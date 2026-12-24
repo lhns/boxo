@@ -11,7 +11,6 @@ import (
 
 	bsbpm "github.com/ipfs/boxo/bitswap/client/internal/blockpresencemanager"
 	bspm "github.com/ipfs/boxo/bitswap/client/internal/peermanager"
-	bssim "github.com/ipfs/boxo/bitswap/client/internal/sessioninterestmanager"
 	bsspm "github.com/ipfs/boxo/bitswap/client/internal/sessionpeermanager"
 	cid "github.com/ipfs/go-cid"
 	"github.com/ipfs/go-test/random"
@@ -158,12 +157,10 @@ func TestSendWants(t *testing.T) {
 	const sid = uint64(1)
 	pm := newMockPeerManager()
 	fpm := newFakeSessionPeerManager()
-	sim := bssim.New()
-	swc := newMockSessionMgr(sim)
 	bpm := bsbpm.New()
 	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
 	onPeersExhausted := func([]cid.Cid) {}
-	spm := newSessionWantSender(sid, pm, fpm, swc, bpm, onSend, onPeersExhausted, nil)
+	spm := newSessionWantSender(sid, pm, fpm, bpm, onSend, onPeersExhausted, nil)
 	defer spm.Shutdown()
 
 	go spm.Run()
@@ -194,12 +191,10 @@ func TestSendsWantBlockToOnePeerOnly(t *testing.T) {
 	const sid = uint64(1)
 	pm := newMockPeerManager()
 	fpm := newFakeSessionPeerManager()
-	sim := bssim.New()
-	swc := newMockSessionMgr(sim)
 	bpm := bsbpm.New()
 	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
 	onPeersExhausted := func([]cid.Cid) {}
-	spm := newSessionWantSender(sid, pm, fpm, swc, bpm, onSend, onPeersExhausted, nil)
+	spm := newSessionWantSender(sid, pm, fpm, bpm, onSend, onPeersExhausted, nil)
 	defer spm.Shutdown()
 
 	go spm.Run()
@@ -246,12 +241,10 @@ func TestReceiveBlock(t *testing.T) {
 	const sid = uint64(1)
 	pm := newMockPeerManager()
 	fpm := newFakeSessionPeerManager()
-	sim := bssim.New()
-	swc := newMockSessionMgr(sim)
 	bpm := bsbpm.New()
 	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
 	onPeersExhausted := func([]cid.Cid) {}
-	spm := newSessionWantSender(sid, pm, fpm, swc, bpm, onSend, onPeersExhausted, nil)
+	spm := newSessionWantSender(sid, pm, fpm, bpm, onSend, onPeersExhausted, nil)
 	defer spm.Shutdown()
 
 	go spm.Run()
@@ -300,12 +293,10 @@ func TestCancelWants(t *testing.T) {
 	const sid = uint64(1)
 	pm := newMockPeerManager()
 	fpm := newFakeSessionPeerManager()
-	sim := bssim.New()
-	swc := newMockSessionMgr(sim)
 	bpm := bsbpm.New()
 	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
 	onPeersExhausted := func([]cid.Cid) {}
-	spm := newSessionWantSender(sid, pm, fpm, swc, bpm, onSend, onPeersExhausted, nil)
+	spm := newSessionWantSender(sid, pm, fpm, bpm, onSend, onPeersExhausted, nil)
 	defer spm.Shutdown()
 
 	go spm.Run()
@@ -323,9 +314,12 @@ func TestCancelWants(t *testing.T) {
 	// Wait for processing to complete
 	time.Sleep(5 * time.Millisecond)
 
-	// Should have sent cancels for cid0, cid2
-	sent := swc.cancelled()
-	require.ElementsMatch(t, sent, cancelCids, "Wrong keys")
+	// Only cid1 should still be wanted
+	peerA := random.Peers(1)[0]
+	spm.SignalAvailability(peerA, true)
+	sw, ok := pm.waitNextWants()[peerA]
+	require.True(t, ok, "Nothing sent to peer")
+	require.Equal(t, cids[1:2], sw.wantBlocksKeys(), "Wrong keys")
 }
 
 func TestRegisterSessionWithPeerManager(t *testing.T) {
@@ -337,12 +331,10 @@ func TestRegisterSessionWithPeerManager(t *testing.T) {
 	const sid = uint64(1)
 	pm := newMockPeerManager()
 	fpm := newFakeSessionPeerManager()
-	sim := bssim.New()
-	swc := newMockSessionMgr(sim)
 	bpm := bsbpm.New()
 	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
 	onPeersExhausted := func([]cid.Cid) {}
-	spm := newSessionWantSender(sid, pm, fpm, swc, bpm, onSend, onPeersExhausted, nil)
+	spm := newSessionWantSender(sid, pm, fpm, bpm, onSend, onPeersExhausted, nil)
 	defer spm.Shutdown()
 
 	go spm.Run()
@@ -377,12 +369,10 @@ func TestProtectConnFirstPeerToSendWantedBlock(t *testing.T) {
 	pm := newMockPeerManager()
 	fpt := newFakePeerTagger()
 	fpm := bsspm.New(1, fpt)
-	sim := bssim.New()
-	swc := newMockSessionMgr(sim)
 	bpm := bsbpm.New()
 	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
 	onPeersExhausted := func([]cid.Cid) {}
-	spm := newSessionWantSender(sid, pm, fpm, swc, bpm, onSend, onPeersExhausted, nil)
+	spm := newSessionWantSender(sid, pm, fpm, bpm, onSend, onPeersExhausted, nil)
 	defer spm.Shutdown()
 
 	go spm.Run()
@@ -433,12 +423,10 @@ func TestPeerUnavailable(t *testing.T) {
 	const sid = uint64(1)
 	pm := newMockPeerManager()
 	fpm := newFakeSessionPeerManager()
-	sim := bssim.New()
-	swc := newMockSessionMgr(sim)
 	bpm := bsbpm.New()
 	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
 	onPeersExhausted := func([]cid.Cid) {}
-	spm := newSessionWantSender(sid, pm, fpm, swc, bpm, onSend, onPeersExhausted, nil)
+	spm := newSessionWantSender(sid, pm, fpm, bpm, onSend, onPeersExhausted, nil)
 	defer spm.Shutdown()
 
 	go spm.Run()
@@ -494,13 +482,11 @@ func TestPeersExhausted(t *testing.T) {
 	const sid = uint64(1)
 	pm := newMockPeerManager()
 	fpm := newFakeSessionPeerManager()
-	sim := bssim.New()
-	swc := newMockSessionMgr(sim)
 	bpm := bsbpm.New()
 	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
 
 	ep := exhaustedPeers{}
-	spm := newSessionWantSender(sid, pm, fpm, swc, bpm, onSend, ep.onPeersExhausted, nil)
+	spm := newSessionWantSender(sid, pm, fpm, bpm, onSend, ep.onPeersExhausted, nil)
 
 	go spm.Run()
 
@@ -569,13 +555,11 @@ func TestPeersExhaustedLastWaitingPeerUnavailable(t *testing.T) {
 	const sid = uint64(1)
 	pm := newMockPeerManager()
 	fpm := newFakeSessionPeerManager()
-	sim := bssim.New()
-	swc := newMockSessionMgr(sim)
 	bpm := bsbpm.New()
 	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
 
 	ep := exhaustedPeers{}
-	spm := newSessionWantSender(sid, pm, fpm, swc, bpm, onSend, ep.onPeersExhausted, nil)
+	spm := newSessionWantSender(sid, pm, fpm, bpm, onSend, ep.onPeersExhausted, nil)
 
 	go spm.Run()
 
@@ -618,13 +602,11 @@ func TestPeersExhaustedAllPeersUnavailable(t *testing.T) {
 	const sid = uint64(1)
 	pm := newMockPeerManager()
 	fpm := newFakeSessionPeerManager()
-	sim := bssim.New()
-	swc := newMockSessionMgr(sim)
 	bpm := bsbpm.New()
 	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
 
 	ep := exhaustedPeers{}
-	spm := newSessionWantSender(sid, pm, fpm, swc, bpm, onSend, ep.onPeersExhausted, nil)
+	spm := newSessionWantSender(sid, pm, fpm, bpm, onSend, ep.onPeersExhausted, nil)
 
 	go spm.Run()
 
@@ -658,12 +640,10 @@ func TestConsecutiveDontHaveLimit(t *testing.T) {
 	const sid = uint64(1)
 	pm := newMockPeerManager()
 	fpm := newFakeSessionPeerManager()
-	sim := bssim.New()
-	swc := newMockSessionMgr(sim)
 	bpm := bsbpm.New()
 	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
 	onPeersExhausted := func([]cid.Cid) {}
-	spm := newSessionWantSender(sid, pm, fpm, swc, bpm, onSend, onPeersExhausted, nil)
+	spm := newSessionWantSender(sid, pm, fpm, bpm, onSend, onPeersExhausted, nil)
 	defer spm.Shutdown()
 
 	go spm.Run()
@@ -712,12 +692,10 @@ func TestConsecutiveDontHaveLimitInterrupted(t *testing.T) {
 	const sid = uint64(1)
 	pm := newMockPeerManager()
 	fpm := newFakeSessionPeerManager()
-	sim := bssim.New()
-	swc := newMockSessionMgr(sim)
 	bpm := bsbpm.New()
 	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
 	onPeersExhausted := func([]cid.Cid) {}
-	spm := newSessionWantSender(sid, pm, fpm, swc, bpm, onSend, onPeersExhausted, nil)
+	spm := newSessionWantSender(sid, pm, fpm, bpm, onSend, onPeersExhausted, nil)
 	defer spm.Shutdown()
 
 	go spm.Run()
@@ -767,12 +745,10 @@ func TestConsecutiveDontHaveReinstateAfterRemoval(t *testing.T) {
 	const sid = uint64(1)
 	pm := newMockPeerManager()
 	fpm := newFakeSessionPeerManager()
-	sim := bssim.New()
-	swc := newMockSessionMgr(sim)
 	bpm := bsbpm.New()
 	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
 	onPeersExhausted := func([]cid.Cid) {}
-	spm := newSessionWantSender(sid, pm, fpm, swc, bpm, onSend, onPeersExhausted, nil)
+	spm := newSessionWantSender(sid, pm, fpm, bpm, onSend, onPeersExhausted, nil)
 	defer spm.Shutdown()
 
 	go spm.Run()
@@ -845,12 +821,10 @@ func TestConsecutiveDontHaveDontRemoveIfHasWantedBlock(t *testing.T) {
 	const sid = uint64(1)
 	pm := newMockPeerManager()
 	fpm := newFakeSessionPeerManager()
-	sim := bssim.New()
-	swc := newMockSessionMgr(sim)
 	bpm := bsbpm.New()
 	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
 	onPeersExhausted := func([]cid.Cid) {}
-	spm := newSessionWantSender(sid, pm, fpm, swc, bpm, onSend, onPeersExhausted, nil)
+	spm := newSessionWantSender(sid, pm, fpm, bpm, onSend, onPeersExhausted, nil)
 	defer spm.Shutdown()
 
 	go spm.Run()
@@ -904,7 +878,7 @@ func testLateMessage(t *testing.T, together, block bool) {
 	bpm := bsbpm.New()
 	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
 	onPeersExhausted := func([]cid.Cid) {}
-	sws := newSessionWantSender(1, pm, fpm, newMockSessionMgr(bssim.New()), bpm, onSend, onPeersExhausted, nil)
+	sws := newSessionWantSender(1, pm, fpm, bpm, onSend, onPeersExhausted, nil)
 	defer sws.Shutdown()
 	go sws.Run()
 
@@ -975,7 +949,7 @@ func TestResendAfterRemoval(t *testing.T) {
 	bpm := bsbpm.New()
 	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
 	onPeersExhausted := func([]cid.Cid) {}
-	sws := newSessionWantSender(1, pm, fpm, newMockSessionMgr(bssim.New()), bpm, onSend, onPeersExhausted, nil)
+	sws := newSessionWantSender(1, pm, fpm, bpm, onSend, onPeersExhausted, nil)
 	defer sws.Shutdown()
 	go sws.Run()
 
@@ -1028,7 +1002,7 @@ func TestRequestAgainAfterReceive(t *testing.T) {
 	bpm := bsbpm.New()
 	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
 	onPeersExhausted := func([]cid.Cid) {}
-	sws := newSessionWantSender(1, pm, newFakeSessionPeerManager(), newMockSessionMgr(bssim.New()), bpm, onSend, onPeersExhausted, nil)
+	sws := newSessionWantSender(1, pm, newFakeSessionPeerManager(), bpm, onSend, onPeersExhausted, nil)
 
 	// Queued before Run, so that they are processed in one go
 	sws.Add(cids)

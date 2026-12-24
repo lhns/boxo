@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/ipfs/boxo/bitswap/client/internal"
@@ -94,6 +95,8 @@ const (
 type op struct {
 	op   opType
 	keys []cid.Cid
+	// request that the keys were wanted or canceled for
+	request uint64
 }
 
 // Session holds state for an individual bitswap transfer operation.
@@ -123,7 +126,10 @@ type Session struct {
 	incoming      chan op
 	tickDelayReqs chan time.Duration
 
+	requests atomic.Uint64 // number of GetBlocks calls
+
 	// do not touch outside run loop
+	waiting             map[cid.Cid]map[uint64]struct{} // requests that wait for a block
 	idleTick            *time.Timer
 	baseTickDelay       time.Duration
 	consecutiveTicks    int
@@ -175,6 +181,7 @@ func New(
 		providerFinder:      providerFinder,
 		sim:                 sim,
 		incoming:            make(chan op, 128),
+		waiting:             make(map[cid.Cid]map[uint64]struct{}),
 		latencyTrkr:         latencyTracker{},
 		notif:               notif,
 		baseTickDelay:       time.Millisecond * 500,
@@ -183,7 +190,7 @@ func New(
 		periodicSearchDelay: periodicSearchDelay,
 		self:                self,
 	}
-	s.sws = newSessionWantSender(id, pm, sprm, sm, bpm, s.onWantsSent, s.onPeersExhausted, havesReceivedGauge)
+	s.sws = newSessionWantSender(id, pm, sprm, bpm, s.onWantsSent, s.onPeersExhausted, havesReceivedGauge)
 
 	go s.run(ctx)
 
@@ -257,17 +264,18 @@ func (s *Session) GetBlocks(ctx context.Context, keys []cid.Cid) (<-chan blocks.
 	ctx, span := internal.StartSpan(ctx, "Session.GetBlocks")
 	defer span.End()
 
+	request := s.requests.Add(1)
 	return bsgetter.AsyncGetBlocks(ctx, s.ctx, keys, s.notif,
 		func(ctx context.Context, keys []cid.Cid) {
 			select {
-			case s.incoming <- op{op: opWant, keys: keys}:
+			case s.incoming <- op{op: opWant, keys: keys, request: request}:
 			case <-ctx.Done():
 			case <-s.ctx.Done():
 			}
 		},
 		func(keys []cid.Cid) {
 			select {
-			case s.incoming <- op{op: opCancel, keys: keys}:
+			case s.incoming <- op{op: opCancel, keys: keys, request: request}:
 			case <-s.ctx.Done():
 			}
 		},
@@ -338,12 +346,17 @@ func (s *Session) run(ctx context.Context) {
 			case opWant:
 				// Client wants blocks
 				sessionSpan.AddEvent("Session.WantOp")
+				for _, c := range oper.keys {
+					if s.waiting[c] == nil {
+						s.waiting[c] = make(map[uint64]struct{})
+					}
+					s.waiting[c][oper.request] = struct{}{}
+				}
 				s.wantBlocks(ctx, oper.keys)
 			case opCancel:
 				// Wants were canceled
 				sessionSpan.AddEvent("Session.WantCancelOp")
-				s.sw.CancelPending(oper.keys)
-				s.sws.Cancel(oper.keys)
+				s.cancelWants(oper.request, oper.keys)
 			case opWantsSent:
 				// Wants were sent to a peer
 				sessionSpan.AddEvent("Session.WantsSentOp")
@@ -467,6 +480,30 @@ func (s *Session) handleShutdown() {
 	s.sm.RemoveSession(s.id)
 }
 
+// cancelWants is called when a request is canceled. It cancels the wants that no
+// other request waits for.
+func (s *Session) cancelWants(request uint64, ks []cid.Cid) {
+	var canceled []cid.Cid
+	for _, c := range ks {
+		if _, ok := s.waiting[c][request]; !ok {
+			continue // received, or never requested
+		}
+		delete(s.waiting[c], request)
+		if len(s.waiting[c]) == 0 {
+			delete(s.waiting, c)
+			canceled = append(canceled, c)
+		}
+	}
+	if len(canceled) == 0 {
+		return
+	}
+	s.sw.CancelPending(canceled)
+	s.sws.Cancel(canceled)
+	// Not left to the want sender, which may get to it only after the blocks were
+	// requested again. If it sends a want in the meantime, onWantsSent cancels it.
+	s.sm.CancelSessionWants(s.id, canceled)
+}
+
 // handleReceive is called when the session receives blocks from a peer.
 func (s *Session) handleReceive(ks []cid.Cid) {
 	// Record which blocks have been received and figure out the total latency
@@ -474,6 +511,9 @@ func (s *Session) handleReceive(ks []cid.Cid) {
 	wanted, totalLatency := s.sw.BlocksReceived(ks)
 	if len(wanted) == 0 {
 		return
+	}
+	for _, c := range wanted {
+		delete(s.waiting, c)
 	}
 
 	// Record latency

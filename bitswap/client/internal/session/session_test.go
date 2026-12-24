@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -633,5 +634,44 @@ func TestWantSentAfterBlockReceivedIsCanceled(t *testing.T) {
 		require.Equal(t, cids[:1], got)
 	case <-ctx.Done():
 		t.Fatal("want was not canceled")
+	}
+}
+
+// If a block is requested twice and one request is canceled, the session must
+// still want it for the other one.
+func TestCancelOneOfTwoRequests(t *testing.T) {
+	for _, cancelFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("cancelFirst=%t", cancelFirst), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			fpm := newFakePeerManager()
+			fpm.wantReqs = make(chan wantReq, 10)
+			sim := bssim.New()
+			sm := newMockSessionMgr(sim)
+			notif := notifications.New(false)
+			defer notif.Shutdown()
+			session := New(ctx, sm, testSeq.Next(), newFakeSessionPeerManager(), newFakeProviderFinder(),
+				sim, fpm, bsbpm.New(), notif, time.Minute, time.Minute, "", nil)
+			defer session.Close()
+			cids := random.Cids(1)
+
+			ctx1, cancel1 := context.WithCancel(ctx)
+			_, err := session.GetBlocks(ctx1, cids)
+			require.NoError(t, err)
+			if cancelFirst {
+				cancel1()
+			}
+			ctx2, cancel2 := context.WithCancel(ctx)
+			_, err = session.GetBlocks(ctx2, cids)
+			require.NoError(t, err)
+			cancel1()
+
+			time.Sleep(50 * time.Millisecond)
+			require.Len(t, sim.InterestedSessions(cids), 1, "canceled for both requests")
+
+			cancel2()
+			require.Eventually(t, func() bool { return len(sim.InterestedSessions(cids)) == 0 }, time.Second, time.Millisecond)
+			require.Equal(t, cids, sm.cancelled())
+		})
 	}
 }

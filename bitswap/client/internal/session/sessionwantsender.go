@@ -32,12 +32,6 @@ const (
 	BPHave
 )
 
-// SessionWantsCanceller provides a method to cancel wants
-type SessionWantsCanceller interface {
-	// Cancel wants for this session
-	CancelSessionWants(sid uint64, wants []cid.Cid)
-}
-
 // update encapsulates a message received by the session
 type update struct {
 	// Which peer sent the update
@@ -102,8 +96,6 @@ type sessionWantSender struct {
 	pm PeerManager
 	// Keeps track of peers in the session
 	spm SessionPeerManager
-	// Cancels wants
-	canceller SessionWantsCanceller
 	// Keeps track of which peer has / doesn't have a block
 	bpm *bsbpm.BlockPresenceManager
 	// Called when wants are sent
@@ -114,7 +106,7 @@ type sessionWantSender struct {
 	havesReceivedGauge bspm.Gauge
 }
 
-func newSessionWantSender(sid uint64, pm PeerManager, spm SessionPeerManager, canceller SessionWantsCanceller,
+func newSessionWantSender(sid uint64, pm PeerManager, spm SessionPeerManager,
 	bpm *bsbpm.BlockPresenceManager, onSend onSendFn, onPeersExhausted onPeersExhaustedFn, havesReceivedGauge bspm.Gauge,
 ) sessionWantSender {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -130,7 +122,6 @@ func newSessionWantSender(sid uint64, pm PeerManager, spm SessionPeerManager, ca
 
 		pm:               pm,
 		spm:              spm,
-		canceller:        canceller,
 		bpm:              bpm,
 		onSend:           onSend,
 		onPeersExhausted: onPeersExhausted,
@@ -261,7 +252,6 @@ func (sws *sessionWantSender) onChange(changes []change) {
 func (sws *sessionWantSender) applyChanges(changes []change) {
 	// Apply each change
 	availability := make(map[peer.ID]bool, len(changes))
-	cancels := make([]cid.Cid, 0)
 	var updates []update
 	for _, chng := range changes {
 		// Initialize info for new wants
@@ -272,7 +262,6 @@ func (sws *sessionWantSender) applyChanges(changes []change) {
 		// Remove canceled wants
 		for _, c := range chng.cancel {
 			sws.untrackWant(c)
-			cancels = append(cancels, c)
 		}
 
 		// Consolidate updates and changes to availability
@@ -314,11 +303,6 @@ func (sws *sessionWantSender) applyChanges(changes []change) {
 	// Check if there are any wants for which all peers have indicated they
 	// don't have the want
 	sws.checkForExhaustedWants(dontHaves, newlyUnavailable)
-
-	// If there are any cancels, send them
-	if len(cancels) > 0 {
-		sws.canceller.CancelSessionWants(sws.sessionID, cancels)
-	}
 
 	// If there are some connected peers, send any pending wants
 	if sws.spm.HasPeers() {
