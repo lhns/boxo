@@ -149,8 +149,8 @@ func newFakePeerManager() *fakePeerManager {
 	}
 }
 
-func (pm *fakePeerManager) RegisterSession(peer.ID, bspm.Session) {}
-func (pm *fakePeerManager) UnregisterSession(uint64)              {}
+func (pm *fakePeerManager) RegisterSession(peer.ID, bspm.Session) bool { return true }
+func (pm *fakePeerManager) UnregisterSession(uint64)                   {}
 func (pm *fakePeerManager) SendWants(peer.ID, []cid.Cid, []cid.Cid) bool {
 	return true
 }
