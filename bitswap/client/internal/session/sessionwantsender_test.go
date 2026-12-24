@@ -959,3 +959,46 @@ func cidsContain(all, ks []cid.Cid) bool {
 	}
 	return true
 }
+
+// A DONT_HAVE from a peer that said HAVE before is processed after that peer disconnected,
+// e.g. the simulated DONT_HAVE of a timeout. The want must go to another peer.
+func TestLateDontHaveAfterDisconnect(t *testing.T) {
+	rnd := random.New()
+	cids := rnd.Cids(1)
+	peers := rnd.Peers(2)
+	peerA, peerB := peers[0], peers[1]
+	pm := newMockPeerManager()
+	fpm := newFakeSessionPeerManager()
+	bpm := bsbpm.New()
+	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
+	onPeersExhausted := func([]cid.Cid) {}
+	sws := newSessionWantSender(1, pm, fpm, newMockSessionMgr(bssim.New()), bpm, onSend, onPeersExhausted, nil)
+	defer sws.Shutdown()
+	go sws.Run()
+
+	wantSentTo := func(p peer.ID) func() bool {
+		return func() bool {
+			pm.lk.Lock()
+			defer pm.lk.Unlock()
+			sent, ok := pm.peerSends[p]
+			return ok && slices.Contains(sent.wantBlocksKeys(), cids[0])
+		}
+	}
+
+	sws.Add(cids)
+	bpm.ReceiveFrom(peerA, cids, nil)
+	sws.Update(peerA, nil, cids, nil)
+	require.Eventually(t, wantSentTo(peerA), time.Second, time.Millisecond)
+
+	pm.lk.Lock()
+	pm.disconnected[peerA] = true
+	pm.lk.Unlock()
+	sws.SignalAvailability(peerA, false)
+	require.Eventually(t, func() bool { return !fpm.HasPeer(peerA) }, time.Second, time.Millisecond)
+
+	bpm.ReceiveFrom(peerA, nil, cids)
+	sws.Update(peerA, nil, nil, cids)
+
+	sws.SignalAvailability(peerB, true)
+	require.Eventually(t, wantSentTo(peerB), time.Second, time.Millisecond)
+}

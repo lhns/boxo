@@ -60,6 +60,7 @@ func (*fakeSesPeerManager) AddPeer(peer.ID) bool      { return false }
 func (*fakeSesPeerManager) RemovePeer(peer.ID) bool   { return false }
 func (*fakeSesPeerManager) HasPeers() bool            { return false }
 func (*fakeSesPeerManager) ProtectConnection(peer.ID) {}
+func (*fakeSesPeerManager) HasPeer(peer.ID) bool      { return false }
 
 type fakePeerManager struct {
 	lk      sync.Mutex

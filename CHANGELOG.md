@@ -24,7 +24,7 @@ The following emojis are used to highlight certain changes:
 
 ### Fixed
 
-- `bitswap/client`: a message processed after its sender disconnected no longer makes the session treat that peer as connected. Blocks requested from it were waited for forever.
+- `bitswap/client`: a message processed after its sender disconnected no longer makes the session treat that peer as connected, or choose it for a want. Blocks requested from it were waited for forever.
 
 ### Security
 

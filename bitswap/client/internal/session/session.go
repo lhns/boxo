@@ -69,6 +69,8 @@ type SessionPeerManager interface {
 	// ProtectConnection prevents a connection from being pruned by the
 	// connection manager.
 	ProtectConnection(peer.ID)
+	// HasPeer returns whether the peer is in the session.
+	HasPeer(peer.ID) bool
 }
 
 // opType is the kind of operation that is being processed by the event loop.
