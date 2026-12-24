@@ -565,3 +565,33 @@ func TestSessionReceiveMessageAfterClose(t *testing.T) {
 
 	// If we don't get a panic then the test is considered passing
 }
+
+// A broadcast that was queued before a block arrived must not ask for it again.
+// The want would stay recorded as sent, and later requests for the same block
+// would be skipped as duplicates.
+func TestQueuedBroadcastSkipsReceivedBlocks(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	fpm := newFakePeerManager()
+	sim := bssim.New()
+	notif := notifications.New(false)
+	defer notif.Shutdown()
+	session := New(ctx, newMockSessionMgr(sim), testSeq.Next(), newFakeSessionPeerManager(), newFakeProviderFinder(),
+		sim, fpm, bsbpm.New(), notif, time.Minute, time.Minute, "", nil)
+	defer session.Close()
+	var cids []cid.Cid
+	for _, b := range random.BlocksOfSize(2, blockSize) {
+		cids = append(cids, b.Cid())
+	}
+	_, err := session.GetBlocks(ctx, cids)
+	require.NoError(t, err)
+	<-fpm.wantReqs // initial broadcast
+
+	session.ReceiveFrom("", cids[:1], nil, nil)
+	require.Eventually(t, func() bool {
+		return len(sim.InterestedSessions(cids[:1])) == 0
+	}, time.Second, time.Millisecond)
+
+	session.onPeersExhausted(cids)
+	require.Equal(t, cids[1:], (<-fpm.wantReqs).cids)
+}
