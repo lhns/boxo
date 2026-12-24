@@ -1017,3 +1017,27 @@ func (q *recordingQueue) count() int {
 	defer q.lk.Unlock()
 	return len(q.sent)
 }
+
+// A block can be received and requested again before the receipt is processed.
+// The new want must not be lost.
+func TestRequestAgainAfterReceive(t *testing.T) {
+	rnd := random.New()
+	cids := rnd.Cids(1)
+	p := rnd.Peers(1)[0]
+	pm := newMockPeerManager()
+	bpm := bsbpm.New()
+	onSend := func(peer.ID, []cid.Cid, []cid.Cid) {}
+	onPeersExhausted := func([]cid.Cid) {}
+	sws := newSessionWantSender(1, pm, newFakeSessionPeerManager(), newMockSessionMgr(bssim.New()), bpm, onSend, onPeersExhausted, nil)
+
+	// Queued before Run, so that they are processed in one go
+	sws.Add(cids)
+	sws.Update(p, cids, nil, nil)
+	sws.Add(cids)
+	go sws.Run()
+	defer sws.Shutdown()
+
+	sent, ok := pm.waitNextWants()[p]
+	require.True(t, ok, "Nothing sent")
+	require.Equal(t, cids, sent.wantBlocksKeys())
+}
