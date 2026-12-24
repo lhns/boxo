@@ -24,6 +24,8 @@ The following emojis are used to highlight certain changes:
 
 ### Fixed
 
+- `bitswap/client`: a want sent to a peer just after its block arrived is canceled again. Such wants stayed recorded as sent, so that peer was never asked for the same block again.
+
 ### Security
 
 ## [v0.43.0]

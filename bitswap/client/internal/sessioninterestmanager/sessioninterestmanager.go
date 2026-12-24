@@ -181,6 +181,20 @@ func (sim *SessionInterestManager) InterestedSessions(keySets ...[]cid.Cid) []ui
 	return ses
 }
 
+// Unwanted returns the keys that no session is interested in.
+func (sim *SessionInterestManager) Unwanted(ks []cid.Cid) []cid.Cid {
+	sim.lk.RLock()
+	defer sim.lk.RUnlock()
+
+	var unwanted []cid.Cid
+	for _, c := range ks {
+		if _, ok := sim.wants[c]; !ok {
+			unwanted = append(unwanted, c)
+		}
+	}
+	return unwanted
+}
+
 // FilterInterests keeps only keys that are wanted by at least one session.
 //
 // IMPORTANT: FilterInterests filters the given Cid slices in place, modifying
