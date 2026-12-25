@@ -38,6 +38,15 @@ type peerScheduler struct {
 	// winner on otherwise-identical state flips across runs, so no peer can
 	// craft an ID that permanently outranks everyone.
 	tiebreakSeed maphash.Seed
+
+	// queueLk makes a pop that got nothing for a peer and marking that peer
+	// one step, and likewise a finished task and removing the mark.
+	queueLk sync.Mutex
+	// atLimit holds the peers the queue gave no task although tasks wait for
+	// them: they have MaxOutstandingBytesPerPeer in flight. They rank below
+	// all others (see servableFirst), so one of them on top of the queue never
+	// keeps the others from being served.
+	atLimit sync.Map
 }
 
 func newPeerScheduler() *peerScheduler {
@@ -77,6 +86,13 @@ func (s *peerScheduler) forget(p peer.ID) {
 		return
 	}
 	s.lastServedAt.Delete(p)
+	s.atLimit.Delete(p)
+}
+
+// isAtLimit reports whether the queue last refused to give p work.
+func (s *peerScheduler) isAtLimit(p peer.ID) bool {
+	_, ok := s.atLimit.Load(p)
+	return ok
 }
 
 // isStarved reports whether the peer's wait exceeds peerStarvationTimeout.
@@ -144,5 +160,16 @@ func fairPeerComparator(sched *peerScheduler) peertracker.PeerComparator {
 		// Layer 5: salted-hash tiebreak.
 		return maphash.String(sched.tiebreakSeed, string(pa.Target())) <
 			maphash.String(sched.tiebreakSeed, string(pb.Target()))
+	}
+}
+
+// servableFirst ranks the peers at their limit below all others, and leaves the
+// rest to inner.
+func servableFirst(sched *peerScheduler, inner peertracker.PeerComparator) peertracker.PeerComparator {
+	return func(pa, pb *peertracker.PeerTracker) bool {
+		if a, b := sched.isAtLimit(pa.Target()), sched.isAtLimit(pb.Target()); a != b {
+			return b
+		}
+		return inner(pa, pb)
 	}
 }

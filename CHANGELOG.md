@@ -24,6 +24,8 @@ The following emojis are used to highlight certain changes:
 
 ### Fixed
 
+- `bitswap/server`: a peer that has `MaxOutstandingBytesPerPeer` in flight no longer stops the others from being served. After 10 seconds of waiting it moved to the top of the queue, and then no peer got anything.
+
 ### Security
 
 ## [v0.43.0]
