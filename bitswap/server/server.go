@@ -59,6 +59,23 @@ type Server struct {
 
 	// Extra options to pass to the decision manager
 	engineOptions []decision.Option
+
+	// sending holds what is on its way to each peer, so that workers don't wait
+	// for writes: a peer that doesn't read holds up only its own senders.
+	// MaxOutstandingBytesPerPeer bounds what waits for it. Without that limit
+	// sending is nil and the workers write themselves, or what is read for such
+	// a peer would not be bounded at all.
+	sendLk  sync.Mutex
+	sending map[peer.ID]*peerSending
+	// waitSenders waits for all senders to exit.
+	waitSenders sync.WaitGroup
+}
+
+// peerSending is the state of the writes to one peer. It exists while a sender
+// for the peer runs.
+type peerSending struct {
+	waiting []*decision.Envelope
+	senders int
 }
 
 func New(ctx context.Context, network bsnet.BitSwapNetwork, bstore blockstore.Blockstore, options ...Option) *Server {
@@ -85,6 +102,9 @@ func New(ctx context.Context, network bsnet.BitSwapNetwork, bstore blockstore.Bl
 		s.engineOptions...,
 	)
 	s.engineOptions = nil
+	if s.engine.MaxOutstandingBytesPerPeer() > 0 {
+		s.sending = make(map[peer.ID]*peerSending)
+	}
 
 	s.startWorkers(ctx)
 
@@ -266,18 +286,11 @@ func (bs *Server) taskWorker(ctx context.Context, id int) {
 					continue
 				}
 
-				start := time.Now()
-
-				// TODO: Only record message as sent if there was no error?
-				// Ideally, yes. But we'd need some way to trigger a retry and/or drop
-				// the peer.
-				bs.engine.MessageSent(envelope.Peer, envelope.Message)
-				if bs.tracer != nil {
-					bs.tracer.MessageSent(envelope.Peer, envelope.Message)
+				if bs.sending == nil {
+					bs.send(ctx, envelope)
+				} else {
+					bs.enqueue(ctx, envelope)
 				}
-				bs.sendBlocks(ctx, envelope)
-
-				bs.sendTimeHistogram.Observe(time.Since(start).Seconds())
 
 			case <-ctx.Done():
 				return
@@ -285,6 +298,79 @@ func (bs *Server) taskWorker(ctx context.Context, id int) {
 		case <-ctx.Done():
 			return
 		}
+	}
+}
+
+// send writes one message and tells the engine that it is done.
+func (bs *Server) send(ctx context.Context, envelope *decision.Envelope) {
+	start := time.Now()
+
+	// TODO: Only record message as sent if there was no error?
+	// Ideally, yes. But we'd need some way to trigger a retry and/or drop
+	// the peer.
+	bs.engine.MessageSent(envelope.Peer, envelope.Message)
+	if bs.tracer != nil {
+		bs.tracer.MessageSent(envelope.Peer, envelope.Message)
+	}
+	bs.sendBlocks(ctx, envelope)
+
+	bs.sendTimeHistogram.Observe(time.Since(start).Seconds())
+}
+
+// enqueue leaves the envelope to the senders of its peer. A peer gets up to as
+// many as there are workers, which is what it could use when workers wrote.
+func (bs *Server) enqueue(ctx context.Context, envelope *decision.Envelope) {
+	bs.sendLk.Lock()
+	defer bs.sendLk.Unlock()
+	ps := bs.sending[envelope.Peer]
+	if ps == nil {
+		ps = &peerSending{}
+		bs.sending[envelope.Peer] = ps
+	}
+	ps.waiting = append(ps.waiting, envelope)
+	if ps.senders < bs.taskWorkerCount {
+		ps.senders++
+		bs.waitSenders.Add(1)
+		go bs.sender(ctx, envelope.Peer, ps)
+	}
+}
+
+// sender writes the messages waiting for a peer and exits when there is none.
+func (bs *Server) sender(ctx context.Context, p peer.ID, ps *peerSending) {
+	defer bs.waitSenders.Done()
+	for {
+		bs.sendLk.Lock()
+		if len(ps.waiting) == 0 {
+			if ps.senders--; ps.senders == 0 {
+				delete(bs.sending, p)
+			}
+			bs.sendLk.Unlock()
+			return
+		}
+		envelope := ps.waiting[0]
+		ps.waiting[0] = nil
+		ps.waiting = ps.waiting[1:]
+		bs.sendLk.Unlock()
+
+		if ctx.Err() != nil {
+			envelope.Sent() // closing: nothing more is written
+			continue
+		}
+		bs.send(ctx, envelope)
+	}
+}
+
+// dropWaiting discards the messages that wait for a peer. Those being written
+// fail by themselves.
+func (bs *Server) dropWaiting(p peer.ID) {
+	var waiting []*decision.Envelope
+	bs.sendLk.Lock()
+	if ps := bs.sending[p]; ps != nil {
+		waiting, ps.waiting = ps.waiting, nil
+	}
+	bs.sendLk.Unlock()
+	for _, envelope := range waiting {
+		envelope.Sent()
 	}
 }
 
@@ -430,6 +516,7 @@ func (bs *Server) PeerConnected(p peer.ID) {
 
 func (bs *Server) PeerDisconnected(p peer.ID) {
 	bs.engine.PeerDisconnected(p)
+	bs.dropWaiting(p)
 }
 
 // Close is called to shutdown the Server. Returns when all workers and
@@ -441,4 +528,5 @@ func (bs *Server) Close() {
 	})
 	bs.engine.Close()
 	bs.waitWorkers.Wait()
+	bs.waitSenders.Wait()
 }

@@ -683,6 +683,12 @@ func (e *Engine) nextEnvelope(ctx context.Context) (*Envelope, error) {
 	}
 }
 
+// MaxOutstandingBytesPerPeer is the limit on the data in flight to one peer.
+// Zero or less means no limit.
+func (e *Engine) MaxOutstandingBytesPerPeer() int {
+	return e.maxOutstandingBytesPerPeer
+}
+
 // Outbox returns a channel of one-time use Envelope channels.
 func (e *Engine) Outbox() <-chan (<-chan *Envelope) {
 	return e.outbox

@@ -24,6 +24,8 @@ The following emojis are used to highlight certain changes:
 
 ### Fixed
 
+- `bitswap/server`: workers no longer wait for a message to be written. A few peers that don't read could occupy all of them, so that no other peer was served. Each peer now has its own senders, up to the number of task workers. This needs `MaxOutstandingBytesPerPeer`; without the limit the workers write as before.
+
 ### Security
 
 ## [v0.43.0]
