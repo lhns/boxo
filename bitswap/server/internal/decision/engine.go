@@ -141,6 +141,7 @@ type ScoreLedger interface {
 // locality, capped pending, salted-hash tiebreak). An engine built with
 // [WithTaskComparator] supplies a custom comparator instead, and the fair
 // scheduler stays uninstalled.
+// With either one, peers at their limit rank last (see [servableFirst]).
 //
 // # Task selection within a peer
 //
