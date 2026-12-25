@@ -141,6 +141,7 @@ type ScoreLedger interface {
 // locality, capped pending, salted-hash tiebreak). An engine built with
 // [WithTaskComparator] supplies a custom comparator instead, and the fair
 // scheduler stays uninstalled.
+// With either one, peers at their limit rank last (see [servableFirst]).
 //
 // # Task selection within a peer
 //
@@ -449,13 +450,15 @@ func NewEngine(
 		peertaskqueue.MaxOutstandingWorkPerPeer(e.maxOutstandingBytesPerPeer),
 	}
 
+	var peerComparator peertracker.PeerComparator
 	if e.taskComparator != nil {
 		queueTaskComparator := wrapTaskComparator(e.taskComparator)
-		peerTaskQueueOpts = append(peerTaskQueueOpts, peertaskqueue.PeerComparator(peertracker.TaskPriorityPeerComparator(queueTaskComparator)))
+		peerComparator = peertracker.TaskPriorityPeerComparator(queueTaskComparator)
 		peerTaskQueueOpts = append(peerTaskQueueOpts, peertaskqueue.TaskComparator(queueTaskComparator))
 	} else {
-		peerTaskQueueOpts = append(peerTaskQueueOpts, peertaskqueue.PeerComparator(fairPeerComparator(e.scheduler)))
+		peerComparator = fairPeerComparator(e.scheduler)
 	}
+	peerTaskQueueOpts = append(peerTaskQueueOpts, peertaskqueue.PeerComparator(servableFirst(e.scheduler, peerComparator)))
 
 	e.peerRequestQueue = peertaskqueue.New(peerTaskQueueOpts...)
 
@@ -591,21 +594,21 @@ func (e *Engine) taskWorkerExit() {
 func (e *Engine) nextEnvelope(ctx context.Context) (*Envelope, error) {
 	for {
 		// Pop some tasks off the request queue
-		p, nextTasks, pendingBytes := e.peerRequestQueue.PopTasks(e.targetMessageSize)
+		p, nextTasks, pendingBytes := e.popTasks()
 		e.updateMetrics()
 		for len(nextTasks) == 0 {
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			case <-e.workSignal:
-				p, nextTasks, pendingBytes = e.peerRequestQueue.PopTasks(e.targetMessageSize)
+				p, nextTasks, pendingBytes = e.popTasks()
 				e.updateMetrics()
 			case <-e.ticker.C:
 				// When a task is cancelled, the queue may be "frozen" for a
 				// period of time. We periodically "thaw" the queue to make
 				// sure it doesn't get stuck in a frozen state.
 				e.peerRequestQueue.ThawRound()
-				p, nextTasks, pendingBytes = e.peerRequestQueue.PopTasks(e.targetMessageSize)
+				p, nextTasks, pendingBytes = e.popTasks()
 				e.updateMetrics()
 			}
 		}
@@ -662,7 +665,7 @@ func (e *Engine) nextEnvelope(ctx context.Context) (*Envelope, error) {
 
 		// If there's nothing in the message, bail out
 		if msg.Empty() {
-			e.peerRequestQueue.TasksDone(p, nextTasks...)
+			e.tasksDone(p, nextTasks...)
 			continue
 		}
 
@@ -674,13 +677,51 @@ func (e *Engine) nextEnvelope(ctx context.Context) (*Envelope, error) {
 			Sent: func() {
 				// Once the message has been sent, signal the request queue so
 				// it can be cleared from the queue
-				e.peerRequestQueue.TasksDone(p, nextTasks...)
+				e.tasksDone(p, nextTasks...)
 
 				// Signal the worker to check for more work
 				e.signalNewWork()
 			},
 		}, nil
 	}
+}
+
+// popTasks is the queue's PopTasks, except that a peer at its limit never
+// keeps the others from being served: it is marked, which moves it below them,
+// and the queue is asked again.
+//
+// This relies on two things go-peertaskqueue does: with freezing off, it
+// returns no task but pending work only for a peer at its limit; and TasksDone
+// without tasks re-sorts the peer.
+func (e *Engine) popTasks() (peer.ID, []*peertask.Task, int) {
+	s := e.scheduler
+	s.queueLk.Lock()
+	defer s.queueLk.Unlock()
+	for {
+		p, tasks, pending := e.peerRequestQueue.PopTasks(e.targetMessageSize)
+		if len(tasks) != 0 || pending <= 0 {
+			return p, tasks, pending
+		}
+		if _, marked := s.atLimit.LoadOrStore(p, struct{}{}); marked {
+			return p, nil, pending // every peer with tasks waiting is at its limit
+		}
+		e.peerRequestQueue.TasksDone(p) // no task: only moves p to its new place
+	}
+}
+
+// tasksDone is the queue's TasksDone. The peer may be below its limit again.
+func (e *Engine) tasksDone(p peer.ID, tasks ...*peertask.Task) {
+	s := e.scheduler
+	s.queueLk.Lock()
+	defer s.queueLk.Unlock()
+	s.atLimit.Delete(p)
+	e.peerRequestQueue.TasksDone(p, tasks...)
+}
+
+// MaxOutstandingBytesPerPeer is the limit on the data in flight to one peer.
+// Zero or less means no limit.
+func (e *Engine) MaxOutstandingBytesPerPeer() int {
+	return e.maxOutstandingBytesPerPeer
 }
 
 // Outbox returns a channel of one-time use Envelope channels.
@@ -1104,7 +1145,12 @@ func (e *Engine) PeerConnected(p peer.ID) {
 
 // PeerDisconnected is called when a peer disconnects.
 func (e *Engine) PeerDisconnected(p peer.ID) {
+	// Under the lock, or a pop that just got nothing for p could mark it after
+	// it is forgotten.
+	e.scheduler.queueLk.Lock()
 	e.peerRequestQueue.Clear(p)
+	e.scheduler.forget(p)
+	e.scheduler.queueLk.Unlock()
 
 	e.lock.Lock()
 	defer e.lock.Unlock()
