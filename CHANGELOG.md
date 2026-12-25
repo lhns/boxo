@@ -33,6 +33,7 @@ The following emojis are used to highlight certain changes:
 - `bitswap/client`: canceling a request no longer cancels other requests of the same session for the same block. They hung, also when the block was requested again right after the cancel.
 - `bitswap/client`: a block that is requested again in the same session is asked for again if it was added locally before, or arrived while an earlier request was waiting to be processed.
 - `bitswap/server`: a peer that has `MaxOutstandingBytesPerPeer` in flight no longer stops the others from being served. After 10 seconds of waiting it moved to the top of the queue, and then no peer got anything.
+- `bitswap/server`: workers no longer wait for a message to be written. A few peers that don't read could occupy all of them, so that no other peer was served. Each peer now has its own senders, up to the number of task workers. This needs `MaxOutstandingBytesPerPeer`; without the limit the workers write as before.
 
 ### Security
 
