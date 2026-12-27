@@ -6,6 +6,7 @@ package blockservice
 import (
 	"context"
 	"io"
+	"reflect"
 	"sync"
 
 	"github.com/ipfs/boxo/blockservice/internal"
@@ -485,8 +486,24 @@ func ContextWithSession(ctx context.Context, bs BlockService) context.Context {
 
 // EmbedSessionInContext is like [ContextWithSession] but it allows to embed an existing session.
 func EmbedSessionInContext(ctx context.Context, ses *Session) context.Context {
-	// use ses.bs as a key, so if multiple blockservices use embedded sessions it gets dispatched to the matching blockservice.
-	return context.WithValue(ctx, ses.bs, ses)
+	// use what ses.bs reads from as a key, so if multiple blockservices use embedded sessions it gets dispatched to the matching blockservice.
+	return context.WithValue(ctx, sessionKey(ses.bs), ses)
+}
+
+// sessionKey is the same for a blockservice and for one wrapped around it that only passes
+// calls on: both read from the same blockstore and exchange. A blockservice of which these
+// can't be compared is its own key.
+func sessionKey(bs BlockService) any {
+	k := readsFrom{bs.Blockstore(), bs.Exchange()}
+	if !reflect.ValueOf(k).Comparable() {
+		return bs
+	}
+	return k
+}
+
+type readsFrom struct {
+	bs blockstore.Blockstore
+	ex exchange.Interface
 }
 
 // grabSessionFromContext returns nil if the session was not found
@@ -494,7 +511,7 @@ func EmbedSessionInContext(ctx context.Context, ses *Session) context.Context {
 // if this API is public it is too easy to forget to pass a [BlockService] or [Session] object around in your app.
 // By having this private we allow consumers to follow the trace of where the blockservice is passed and used.
 func grabSessionFromContext(ctx context.Context, bs BlockService) *Session {
-	s := ctx.Value(bs)
+	s := ctx.Value(sessionKey(bs))
 	if s == nil {
 		return nil
 	}
