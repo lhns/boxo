@@ -22,6 +22,8 @@ The following emojis are used to highlight certain changes:
 
 ### Fixed
 
+- `blockservice`: a session embedded with `ContextWithSession` is also found by the `BlockService` inside a wrapper that reads from the same blockstore and exchange.
+
 - `gateway`: `BlocksBackend` gives each request one blockservice session also when it is wrapped in a backend that does not pass on `WithContextHint`.
 
 ### Security
