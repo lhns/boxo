@@ -22,6 +22,8 @@ The following emojis are used to highlight certain changes:
 
 ### Fixed
 
+- `gateway`: `BlocksBackend` gives each request one blockservice session also when it is wrapped in a backend that does not pass on `WithContextHint`.
+
 ### Security
 
 ## [v0.43.0]

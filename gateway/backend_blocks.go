@@ -116,6 +116,7 @@ func NewRemoteBlocksBackend(gatewayURL []string, httpClient *http.Client, opts .
 }
 
 func (bb *BlocksBackend) Get(ctx context.Context, path path.ImmutablePath, ranges ...ByteRange) (ContentPathMetadata, *GetResponse, error) {
+	ctx = bb.WrapContextForRequest(ctx)
 	// Only a single range is supported in responses to HTTP Range Requests.
 	// When more than one is passed in the Range header, this library will
 	// return a response for the first one and ignores remaining ones.
@@ -311,6 +312,7 @@ func loadUnixFSFileWithLazyBlocks(ctx context.Context, path path.ImmutablePath, 
 }
 
 func (bb *BlocksBackend) GetAll(ctx context.Context, path path.ImmutablePath) (ContentPathMetadata, files.Node, error) {
+	ctx = bb.WrapContextForRequest(ctx)
 	md, nd, err := bb.getNode(ctx, path)
 	if err != nil {
 		return md, nil, err
@@ -325,6 +327,7 @@ func (bb *BlocksBackend) GetAll(ctx context.Context, path path.ImmutablePath) (C
 }
 
 func (bb *BlocksBackend) GetBlock(ctx context.Context, path path.ImmutablePath) (ContentPathMetadata, files.File, error) {
+	ctx = bb.WrapContextForRequest(ctx)
 	roots, lastSeg, remainder, err := bb.getPathRoots(ctx, path)
 	if err != nil {
 		return ContentPathMetadata{}, nil, err
@@ -348,6 +351,7 @@ func (bb *BlocksBackend) GetBlock(ctx context.Context, path path.ImmutablePath) 
 }
 
 func (bb *BlocksBackend) Head(ctx context.Context, path path.ImmutablePath) (ContentPathMetadata, *HeadResponse, error) {
+	ctx = bb.WrapContextForRequest(ctx)
 	md, nd, err := bb.getNode(ctx, path)
 	if err != nil {
 		return md, nil, err
@@ -397,6 +401,7 @@ func (bb *BlocksBackend) Head(ctx context.Context, path path.ImmutablePath) (Con
 var emptyRoot = []cid.Cid{EmptyIdentityCID}
 
 func (bb *BlocksBackend) GetCAR(ctx context.Context, p path.ImmutablePath, params CarParams) (ContentPathMetadata, io.ReadCloser, error) {
+	ctx = bb.WrapContextForRequest(ctx)
 	pathMetadata, resolveErr := bb.ResolvePath(ctx, p)
 	if resolveErr != nil {
 		rootCid, err := cid.Decode(strings.Split(p.String(), "/")[2])
@@ -786,6 +791,9 @@ func (bb *BlocksBackend) IsCached(ctx context.Context, p path.Path) bool {
 
 var _ WithContextHint = (*BlocksBackend)(nil)
 
+// WrapContextForRequest gives a request one session for all its blocks. The
+// methods that fetch call it themselves too: a backend that wraps this one may
+// not pass it on.
 func (bb *BlocksBackend) WrapContextForRequest(ctx context.Context) context.Context {
 	return blockservice.ContextWithSession(ctx, bb.blockService)
 }
