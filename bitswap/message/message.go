@@ -64,6 +64,12 @@ type BitSwapMessage interface {
 	AddHave(cid.Cid)
 	// AddDontHave adds a DONT_HAVE for the given Cid to the message
 	AddDontHave(cid.Cid)
+	// NumberEntry gives the wantlist entry for the CID a number, if there is one. It isn't
+	// part of Bitswap: a peer that doesn't know it skips it.
+	NumberEntry(c cid.Cid, number uint32)
+	// NumberPresence gives the HAVE / DONT_HAVE for the CID the number of the entry that it
+	// answers, if there is one.
+	NumberPresence(c cid.Cid, number uint32)
 	// SetPendingBytes sets the number of bytes of data that are yet to be sent
 	// to the client (because they didn't fit in this message)
 	SetPendingBytes(int32)
@@ -92,8 +98,9 @@ type Exportable interface {
 
 // BlockPresence represents a HAVE / DONT_HAVE for a given Cid
 type BlockPresence struct {
-	Cid  cid.Cid
-	Type pb.Message_BlockPresenceType
+	Cid    cid.Cid
+	Type   pb.Message_BlockPresenceType
+	Number uint32 // of the request that it answers, 0 if none, see NumberPresence
 }
 
 // Entry is a wantlist entry in a Bitswap message, with flags indicating
@@ -104,6 +111,7 @@ type Entry struct {
 	wantlist.Entry
 	Cancel       bool
 	SendDontHave bool
+	Number       uint32 // 0 if none, see NumberEntry
 }
 
 // Get the size of the entry on the wire
@@ -119,6 +127,7 @@ func (e *Entry) ToPB() *pb.Message_Wantlist_Entry {
 		Cancel:       e.Cancel,
 		WantType:     e.WantType,
 		SendDontHave: e.SendDontHave,
+		Number:       e.Number,
 	}
 }
 
@@ -126,7 +135,7 @@ type impl struct {
 	full           bool
 	wantlist       map[cid.Cid]*Entry
 	blocks         map[cid.Cid]blocks.Block
-	blockPresences map[cid.Cid]pb.Message_BlockPresenceType
+	blockPresences map[cid.Cid]BlockPresence
 	pendingBytes   int32
 }
 
@@ -136,7 +145,7 @@ func New(full bool) *impl {
 		full:           full,
 		wantlist:       make(map[cid.Cid]*Entry),
 		blocks:         make(map[cid.Cid]blocks.Block),
-		blockPresences: make(map[cid.Cid]pb.Message_BlockPresenceType),
+		blockPresences: make(map[cid.Cid]BlockPresence),
 	}
 }
 
@@ -175,6 +184,7 @@ func newMessageFromProto(pbm *pb.Message) (BitSwapMessage, error) {
 				return nil, err
 			}
 			m.addEntry(c, e.Priority, e.Cancel, e.WantType, e.SendDontHave)
+			m.NumberEntry(c, e.Number)
 		}
 	}
 
@@ -212,6 +222,7 @@ func newMessageFromProto(pbm *pb.Message) (BitSwapMessage, error) {
 			return nil, errCidMissing
 		}
 		m.AddBlockPresence(c, bi.Type)
+		m.NumberPresence(c, bi.Number)
 	}
 
 	m.pendingBytes = pbm.PendingBytes
@@ -257,8 +268,8 @@ func (m *impl) Blocks() []blocks.Block {
 
 func (m *impl) BlockPresences() []BlockPresence {
 	bps := make([]BlockPresence, 0, len(m.blockPresences))
-	for c, t := range m.blockPresences {
-		bps = append(bps, BlockPresence{c, t})
+	for _, bp := range m.blockPresences {
+		bps = append(bps, bp)
 	}
 	return bps
 }
@@ -273,8 +284,8 @@ func (m *impl) DontHaves() []cid.Cid {
 
 func (m *impl) getBlockPresenceByType(t pb.Message_BlockPresenceType) []cid.Cid {
 	cids := make([]cid.Cid, 0, len(m.blockPresences))
-	for c, bpt := range m.blockPresences {
-		if bpt == t {
+	for c, bp := range m.blockPresences {
+		if bp.Type == t {
 			cids = append(cids, c)
 		}
 	}
@@ -347,7 +358,22 @@ func (m *impl) AddBlockPresence(c cid.Cid, t pb.Message_BlockPresenceType) {
 	if _, ok := m.blocks[c]; ok {
 		return
 	}
-	m.blockPresences[c] = t
+	m.blockPresences[c] = BlockPresence{Cid: c, Type: t}
+}
+
+func (m *impl) NumberEntry(c cid.Cid, number uint32) {
+	if e, ok := m.wantlist[c]; ok {
+		numbered := *e // a clone shares the entries
+		numbered.Number = number
+		m.wantlist[c] = &numbered
+	}
+}
+
+func (m *impl) NumberPresence(c cid.Cid, number uint32) {
+	if bp, ok := m.blockPresences[c]; ok {
+		bp.Number = number
+		m.blockPresences[c] = bp
+	}
 }
 
 func (m *impl) AddHave(c cid.Cid) {
@@ -363,14 +389,18 @@ func (m *impl) Size() int {
 	for _, block := range m.blocks {
 		size += len(block.RawData())
 	}
-	for c := range m.blockPresences {
-		size += BlockPresenceSize(c)
+	for _, bp := range m.blockPresences {
+		size += proto.Size(bp.toPB())
 	}
 	for _, e := range m.wantlist {
 		size += e.Size()
 	}
 
 	return size
+}
+
+func (bp BlockPresence) toPB() *pb.Message_BlockPresence {
+	return &pb.Message_BlockPresence{Cid: bp.Cid.Bytes(), Type: bp.Type, Number: bp.Number}
 }
 
 func BlockPresenceSize(c cid.Cid) int {
@@ -463,11 +493,8 @@ func (m *impl) ToProtoV1() *pb.Message {
 	}
 
 	pbm.BlockPresences = make([]*pb.Message_BlockPresence, 0, len(m.blockPresences))
-	for c, t := range m.blockPresences {
-		pbm.BlockPresences = append(pbm.BlockPresences, &pb.Message_BlockPresence{
-			Cid:  c.Bytes(),
-			Type: t,
-		})
+	for _, bp := range m.blockPresences {
+		pbm.BlockPresences = append(pbm.BlockPresences, bp.toPB())
 	}
 
 	pbm.PendingBytes = m.PendingBytes()
