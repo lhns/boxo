@@ -365,3 +365,62 @@ func TestBlockSizeLimitFitsInLibp2pMessage(t *testing.T) {
 		t.Fatalf("expected block of %d bytes, got %d", chunker.BlockSizeLimit, len(received[0].RawData()))
 	}
 }
+
+// A numbered message comes back as it was, a message without numbers is the same bytes as
+// before there were any, and a peer that doesn't know the field reads the rest.
+func TestNumbers(t *testing.T) {
+	c, d := mkFakeCid("a"), mkFakeCid("b")
+	plain, numbered := New(false), New(false)
+	for _, m := range []BitSwapMessage{plain, numbered} {
+		m.AddEntry(c, 1, pb.Message_Wantlist_Have, true)
+		m.AddHave(c) // the same block asked for and answered: two numbers
+		m.AddDontHave(d)
+	}
+	numbered.NumberEntry(c, 7)
+	numbered.NumberPresence(c, 1<<32-1)
+	numbered.NumberPresence(d, 9)
+	numbered.NumberEntry(d, 5) // no such entry
+	if got := numbered.Size() - plain.Size(); got != 3*6 {
+		t.Error("three numbers take", got, "bytes")
+	}
+	if len(numbered.Clone().Wantlist()) != 1 || numbered.Clone().Wantlist()[0].Number != 7 {
+		t.Error("lost in the clone")
+	}
+
+	buf := new(bytes.Buffer)
+	if err := numbered.ToNetV1(buf); err != nil {
+		t.Fatal(err)
+	}
+	wire := bytes.Clone(buf.Bytes())
+	got, _, err := FromNet(buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := got.Wantlist(); len(w) != 1 || w[0].Number != 7 || !w[0].SendDontHave || w[0].WantType != pb.Message_Wantlist_Have {
+		t.Errorf("entries %+v", w)
+	}
+	for _, bp := range got.BlockPresences() {
+		if want := map[cid.Cid]uint32{c: 1<<32 - 1, d: 9}[bp.Cid]; bp.Number != want {
+			t.Errorf("%v has %d, not %d", bp.Cid, bp.Number, want)
+		}
+	}
+	// Field 1000 as fixed32.
+	tag := []byte{0xc5, 0x3e}
+	if !bytes.Contains(wire, tag) {
+		t.Error("not at field 1000")
+	}
+	buf.Reset()
+	if err := plain.ToNetV1(buf); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(buf.Bytes(), tag) {
+		t.Error("a number where none was given")
+	}
+
+	numbered.AddBlockPresence(d, pb.Message_Have)
+	for _, bp := range numbered.BlockPresences() {
+		if bp.Cid == d && bp.Number != 0 {
+			t.Error("a new word kept the old one's number")
+		}
+	}
+}

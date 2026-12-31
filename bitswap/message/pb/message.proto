@@ -17,6 +17,9 @@ message Message {
       bool cancel = 3;			// whether this revokes an entry
       WantType wantType = 4; 	// Note: defaults to enum 0, ie Block
       bool sendDontHave = 5; 	// Note: defaults to false
+      // Not part of Bitswap: names this request among all to the same peer, 0 if it has no
+      // number. A peer that knows the field repeats it in the presence that answers.
+      fixed32 number = 1000;
     }
 
     repeated Entry entries = 1;	// a list of wantlist entries
@@ -36,6 +39,7 @@ message Message {
   message BlockPresence {
     bytes cid = 1;
     BlockPresenceType type = 2;
+    fixed32 number = 1000;	// Not part of Bitswap: of the request that this answers, 0 if it had none
   }
 
   Wantlist wantlist = 1;
